@@ -16,6 +16,10 @@ Changes since v0.9.3. Daynizer remains beta, pre-1.0, keep a backup of anything 
   "N hidden" under the lists shows it again. Handy after Copy to..., so each item shows once.
 - **New Task on right-click.** Right-click the empty space in the task list and choose New Task.
   It goes into the selected list, like Ctrl+N.
+- **Fixed: Daynizer could crash while syncing with a Radicale server over https** ("A JavaScript
+  error occurred in the main process", `assert(!this.paused)`). Sync and Copy to... now talk to
+  every server through Node's own network client, which reports such trouble as a normal sync
+  error instead of closing the app.
 
 ---
 

@@ -216,12 +216,53 @@ function isLoopbackHttps(url: string): boolean {
  *  the Location header itself. Real remote accounts keep the default global
  *  fetch (unchanged, proven). */
 function nodeLoopbackFetch(url: string, init: any = {}): Promise<any> {
+  return nodeCoreFetch(url, init, { rejectUnauthorized: false });
+}
+
+/** Keep-alive agents for sync and Copy to... over Node's core client (fewer TLS
+ *  handshakes for thousands of small requests). A connection the server closed
+ *  while idle shows up as ECONNRESET on the next request; nodeCoreFetch retries
+ *  that once on a fresh connection. */
+const davAgents = {
+  http: new http.Agent({ keepAlive: true, maxSockets: 8 }),
+  https: new https.Agent({ keepAlive: true, maxSockets: 8 })
+};
+
+/** The fetch sync and Copy to... use for every real server. undici (the global
+ *  fetch) crashes the whole app against Radicale over https: `assert(!this.paused)`
+ *  in Parser.finish, thrown from a socket event, so no try/catch can stop it.
+ *  It happens when Radicale closes the connection while the main process is busy
+ *  for a moment and undici has paused reading. Seen 2026-11-20 in Copy to...
+ *  (moved to this client then) and 2026-11-21 in regular sync to Radicale 3.9 on
+ *  the Synology (moved to this client too). Node's core client reports the same
+ *  trouble as a normal, catchable error. Certificates are checked as usual,
+ *  unless Settings allows self-signed ones (NODE_TLS_REJECT_UNAUTHORIZED=0,
+ *  which the core client honors too). Follows redirects unless told not to. */
+export function nodeDavFetch(url: string, init: any = {}): Promise<any> {
+  return nodeCoreFetch(url, init, { agents: davAgents, idleTimeoutMs: 60_000 });
+}
+
+function toBodyBuffer(raw: unknown): Buffer | null {
+  if (raw == null) return null;
+  if (Buffer.isBuffer(raw)) return raw;
+  if (raw instanceof Uint8Array) return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  if (raw instanceof ArrayBuffer) return Buffer.from(raw);
+  return Buffer.from(String(raw), "utf8");
+}
+
+function nodeCoreFetch(
+  url: string,
+  init: any,
+  opts: { rejectUnauthorized?: false; agents?: { http: http.Agent; https: https.Agent }; idleTimeoutMs?: number },
+  hops = 0,
+  retried = false
+): Promise<any> {
   return new Promise((resolve, reject) => {
     let u: URL;
     try { u = new URL(url); } catch (e) { reject(e); return; }
-    const mod = u.protocol === "https:" ? https : http;
-    const rawBody: string | Buffer | undefined = init.body;
-    const body = rawBody == null ? null : (Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody), "utf8"));
+    const isHttps = u.protocol === "https:";
+    const mod = isHttps ? https : http;
+    const body = toBodyBuffer(init.body);
     const headers: Record<string, string> = { ...(init.headers || {}) };
     // Radicale's bundled Python server does NOT read chunked request bodies, and
     // Node's http.request uses chunked transfer-encoding unless Content-Length is
@@ -231,21 +272,47 @@ function nodeLoopbackFetch(url: string, init: any = {}): Promise<any> {
     if (body && headers["Content-Length"] == null && headers["content-length"] == null) {
       headers["Content-Length"] = String(body.length);
     }
+    const method = String(init.method || "GET").toUpperCase();
+    const reqOpts: https.RequestOptions = {
+      protocol: u.protocol,
+      hostname: u.hostname.replace(/^\[|\]$/g, ""),
+      port: u.port,
+      path: `${u.pathname}${u.search}`,
+      method,
+      headers,
+      timeout: opts.idleTimeoutMs ?? 30_000
+    };
+    // Left out unless asked for, so the core client keeps its own default
+    // (checked, or not when Settings allows self-signed certificates).
+    if (opts.rejectUnauthorized === false) reqOpts.rejectUnauthorized = false;
+    if (opts.agents) reqOpts.agent = isHttps ? opts.agents.https : opts.agents.http;
     const req = mod.request(
-      {
-        protocol: u.protocol,
-        hostname: u.hostname,
-        port: u.port,
-        path: `${u.pathname}${u.search}`,
-        method: String(init.method || "GET").toUpperCase(),
-        headers,
-        rejectUnauthorized: false, // self-signed loopback cert
-        timeout: 30_000
-      },
+      reqOpts,
       (res) => {
+        const status0 = res.statusCode ?? 0;
+        const location = res.headers.location;
+        // fetch's redirect: "follow" (the default), for callers that don't send
+        // "manual" (tsdav's discovery does and reads Location itself).
+        if (init.redirect !== "manual" && location && [301, 302, 303, 307, 308].includes(status0) && hops < 5) {
+          res.resume();
+          const next = new URL(location, u).toString();
+          const asGet = status0 === 303 || ((status0 === 301 || status0 === 302) && method === "POST");
+          let nextInit = init;
+          if (asGet) {
+            const h: Record<string, string> = {};
+            for (const [k, v] of Object.entries(init.headers || {})) if (!/^content-(length|type)$/i.test(k)) h[k] = v as string;
+            nextInit = { ...init, method: "GET", body: undefined, headers: h };
+          }
+          resolve(nodeCoreFetch(next, nextInit, opts, hops + 1));
+          return;
+        }
         const chunks: Buffer[] = [];
+        let ended = false;
         res.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        // A connection that drops mid-answer: an error, never a half item.
+        res.on("close", () => { if (!ended) reject(new Error("The connection closed before the answer was complete")); });
         res.on("end", () => {
+          ended = true;
           const text = Buffer.concat(chunks).toString("utf8");
           const status = res.statusCode ?? 0;
           resolve({
@@ -253,7 +320,7 @@ function nodeLoopbackFetch(url: string, init: any = {}): Promise<any> {
             status,
             statusText: res.statusMessage ?? "",
             url,
-            redirected: false,
+            redirected: hops > 0,
             headers: {
               get: (name: string) => {
                 const v = res.headers[name.toLowerCase()];
@@ -272,7 +339,16 @@ function nodeLoopbackFetch(url: string, init: any = {}): Promise<any> {
         res.on("error", reject);
       }
     );
-    req.on("error", reject);
+    req.on("error", (e: NodeJS.ErrnoException) => {
+      // A kept-open connection the server had already closed: the request never
+      // reached it, so send it once more on a fresh connection (Node's advice
+      // for keep-alive agents).
+      if (req.reusedSocket && e.code === "ECONNRESET" && !retried) {
+        resolve(nodeCoreFetch(url, init, opts, hops, true));
+        return;
+      }
+      reject(e);
+    });
     req.on("timeout", () => { req.destroy(new Error("Request timed out")); });
     if (body != null) req.write(body);
     req.end();
@@ -287,10 +363,12 @@ export function loopbackFetchFor(url: string): typeof nodeLoopbackFetch | undefi
   return isLoopbackHttps(url) ? nodeLoopbackFetch : undefined;
 }
 
-/** The fetch Copy to... (davcopy.ts) uses for a server: the same choice tsdav
- *  gets, with the global fetch spelled out. */
+/** The fetch tsdav (sync, both CalDAV and CardDAV) and Copy to... (davcopy.ts)
+ *  use for a server: Node's core client always (see nodeDavFetch), skipping the
+ *  certificate check only for the built-in server's loopback address. The
+ *  global fetch is never used for DAV since 2026-11-21. */
 export function davFetchFor(url: string): (url: string, init?: any) => Promise<any> {
-  return loopbackFetchFor(url) ?? ((u: string, init?: any) => fetch(u, init));
+  return loopbackFetchFor(url) ?? nodeDavFetch;
 }
 
 async function clientFor(account: CaldavAccount): Promise<Client> {
@@ -302,9 +380,9 @@ async function clientFor(account: CaldavAccount): Promise<Client> {
     },
     authMethod: "Basic",
     defaultAccountType: "caldav",
-    // Self-signed loopback (built-in server) → Node-core fetch that skips TLS
-    // verification; undefined (default global fetch) for every real server.
-    fetch: loopbackFetchFor(account.server_url) as any
+    // Node's core client for every server (undici crashes on Radicale, see
+    // nodeDavFetch); the built-in server's loopback address skips the cert check.
+    fetch: davFetchFor(account.server_url) as any
   });
   return client;
 }

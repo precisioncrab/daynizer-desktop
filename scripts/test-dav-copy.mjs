@@ -4,6 +4,8 @@
 // over http with a 60 kB request limit so one large contact photo fails.
 // Never touches a real server.
 // Run from the repo root: node scripts/test-dav-copy.mjs
+// With --core the copy runs over Node's core client (nodeDavFetch in caldav.ts),
+// the one the app uses since 2026-11-20; without it, over the global fetch.
 import { build } from "rolldown";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -137,6 +139,23 @@ try {
   const file = join(out, "davcopy.mjs");
   await build({ input: resolve(here, "../electron/davcopy.ts"), platform: "node", output: { file, format: "esm" }, logLevel: "silent" });
   const D = await import(pathToFileURL(file).href);
+  let copyFetch = globalThis.fetch;
+  if (process.argv.includes("--core")) {
+    process.env.DAYNIZER_TEST_USERDATA = join(out, "userData");
+    const stub = {
+      name: "electron-stub",
+      resolveId(id) { return id === "electron" ? " electron-stub" : null; },
+      load(id) {
+        if (id !== " electron-stub") return null;
+        return `export const app = { getPath: () => process.env.DAYNIZER_TEST_USERDATA, isPackaged: false };
+export const safeStorage = { isEncryptionAvailable: () => false };`;
+      }
+    };
+    const cfile = join(out, "caldav.mjs");
+    await build({ input: resolve(here, "../electron/caldav.ts"), platform: "node", plugins: [stub], external: [/^node:/], output: { file: cfile, format: "esm" }, logLevel: "silent" });
+    copyFetch = (await import(pathToFileURL(cfile).href)).nodeDavFetch;
+    console.log("(over Node's core client)");
+  }
 
   // ---- pure helpers ----
   check(D.itemUid(EVENTS["dentist.ics"]) === "dentist-0002@test", "itemUid skips a VALARM's UID that comes first");
@@ -146,8 +165,8 @@ try {
 
   src = await startRadicale({ users: { src: "pw" }, tls: true });
   dst = await startRadicale({ users: { dst: "pw" }, maxContentLength: 60000 });
-  const S = { username: "src", password: "pw", fetch: globalThis.fetch };
-  const T = { username: "dst", password: "pw", fetch: globalThis.fetch };
+  const S = { username: "src", password: "pw", fetch: copyFetch };
+  const T = { username: "dst", password: "pw", fetch: copyFetch };
 
   await seed(src, "src", "work-cal", "calendar", EVENTS,
     "<d:displayname>Work Calendar</d:displayname><ic:calendar-color>#3366FFFF</ic:calendar-color><c:supported-calendar-component-set><c:comp name=\"VEVENT\"/></c:supported-calendar-component-set>");

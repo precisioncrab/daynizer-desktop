@@ -23,7 +23,7 @@ import {
 } from "./db.js";
 import { parseVCard, parseGroupCard, contactToVCard, displayName, ParsedContact } from "./vcard.js";
 // Reuse the CalDAV account plumbing: same server credentials + logging.
-import { decryptPassword, syncLog, loopbackFetchFor } from "./caldav.js";
+import { decryptPassword, syncLog, davFetchFor } from "./caldav.js";
 
 /** Compare two object URLs by path only (servers report absolute or relative). */
 function samePath(a: string, b: string): boolean {
@@ -43,10 +43,9 @@ async function clientFor(account: CaldavAccount): Promise<Client> {
     },
     authMethod: "Basic",
     defaultAccountType: "carddav",
-    // Self-signed loopback (built-in server) → Node-core fetch that skips TLS
-    // verification, same as the CalDAV client. Undefined (default global fetch)
-    // for every real server.
-    fetch: loopbackFetchFor(serverUrl) as any
+    // Node's core client for every server, same as the CalDAV client (undici
+    // crashes on Radicale, see nodeDavFetch in caldav.ts).
+    fetch: davFetchFor(serverUrl) as any
   });
 }
 

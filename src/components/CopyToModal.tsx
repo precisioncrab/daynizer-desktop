@@ -94,6 +94,15 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
 
   useEffect(() => window.api.on("copy:progress", (p: CopyProgress) => setProgress(p)), []);
 
+  // Seconds spent reading the servers, shown after a few so it's clear it hasn't stuck.
+  const [waited, setWaited] = useState(0);
+  useEffect(() => {
+    setWaited(0);
+    if (!loading) return;
+    const t = setInterval(() => setWaited((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [loading]);
+
   async function run() {
     setRunning(true); setError(""); setProgress(null);
     try {
@@ -119,7 +128,7 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
 
   return (
     <div className="overlay" onClick={running ? undefined : onClose}>
-      <div className="settings-modal" style={{ position: "relative", maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+      <div className="settings-modal copy-to" style={{ position: "relative", width: 560, maxWidth: "92vw" }} onClick={(e) => e.stopPropagation()}>
         {!running && <button className="modal-close" onClick={onClose}>×</button>}
         <h2>{title}</h2>
 
@@ -142,7 +151,17 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
               </select>
             )}
 
-            {loading && <div style={{ fontSize: 13, marginTop: 10, color: "var(--text-muted)" }}>Looking at {targetLabel}…</div>}
+            {loading && (
+              <div className="wait-note">
+                <span className="wait-ring" />
+                <span>
+                  {request.mode === "all"
+                    ? `Reading the calendars, lists and address books on ${sourceLabel} and ${targetLabel}. Please wait, this can take a minute.`
+                    : `Reading what is on ${targetLabel}. Please wait.`}
+                  {waited >= 5 && ` (${waited} s)`}
+                </span>
+              </div>
+            )}
 
             {request.mode === "one" && plan && (
               <>
@@ -164,7 +183,7 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
                 {allPlan.length === 0 && <div style={{ fontSize: 13 }}>{sourceLabel} has no calendars or address books.</div>}
                 <div style={{ maxHeight: 280, overflowY: "auto", border: "1px solid var(--border-strong)", borderRadius: 4, padding: "4px 8px" }}>
                   {allPlan.map((i) => (
-                    <label key={i.url} style={{ display: "flex", gap: 8, alignItems: "baseline", fontSize: 13, margin: "4px 0", fontWeight: "normal" }}>
+                    <label key={i.url} className="copy-pick">
                       <input
                         type="checkbox"
                         checked={picked.has(i.url)}
@@ -175,8 +194,8 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
                           return next;
                         })}
                       />
-                      <span style={{ flex: 1 }}>{i.name} <span style={{ color: "var(--text-muted)" }}>({i.kind === "calendar" ? "calendar or list" : "address book"})</span></span>
-                      <span style={{ color: "var(--text-muted)", fontSize: 12 }}>{i.existingTargetUrl ? "into the existing one with its folder name" : "new"}</span>
+                      <span className="copy-pick-name">{i.name} <span style={{ color: "var(--text-muted)" }}>({i.kind === "calendar" ? "calendar or list" : "address book"})</span></span>
+                      <span className="copy-pick-where">{i.existingTargetUrl ? "into the existing one with its folder name" : "new"}</span>
                     </label>
                   ))}
                 </div>
@@ -193,7 +212,7 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
 
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
               <button onClick={onClose} disabled={running}>Cancel</button>
-              <button onClick={run} disabled={!canRun}>{running ? "Copying…" : "Copy"}</button>
+              <button onClick={run} disabled={!canRun}>{running ? "Copying…" : loading ? "Please wait…" : "Copy"}</button>
             </div>
           </>
         )}
@@ -223,7 +242,7 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
 }
 
 function ProgressLine({ p }: { p: CopyProgress | null }) {
-  if (!p) return <div>Starting…</div>;
+  if (!p) return <div style={{ display: "flex", alignItems: "center", gap: 10 }}><span className="wait-ring" />Starting, please wait…</div>;
   const which = p.count && p.count > 1 ? `${p.collection} (${(p.index ?? 0) + 1} of ${p.count})` : p.collection ?? "";
   const step = p.phase === "reading" ? "reading the source"
     : p.phase === "creating" ? "making the new collection"
@@ -233,7 +252,10 @@ function ProgressLine({ p }: { p: CopyProgress | null }) {
   const pct = p.phase === "copying" && p.total ? Math.round((p.done / p.total) * 100) : p.phase === "checking" || p.phase === "done" ? 100 : 0;
   return (
     <>
-      <div>{which}{which ? ": " : ""}{step}</div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        {p.phase !== "done" && <span className="wait-ring" />}
+        <span>{which}{which ? ": " : ""}{step}</span>
+      </div>
       <div style={{ height: 6, background: "var(--bg-field)", borderRadius: 3, marginTop: 6, overflow: "hidden" }}>
         <div style={{ width: `${pct}%`, height: "100%", background: "var(--accent, #4a8)" }} />
       </div>

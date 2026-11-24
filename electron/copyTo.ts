@@ -77,8 +77,8 @@ function sourceOf(kind: DavKind, sourceId: string): { account: CaldavAccount; ur
   return { account: account(b.carddav_account_id), url: b.carddav_addressbook_url, name: b.name, color: null };
 }
 
-async function sameFolderOnTarget(kind: DavKind, target: CaldavAccount, sourceUrl: string): Promise<string | null> {
-  const home = (await homeOf(kind, target)).replace(/\/?$/, "/");
+async function sameFolderOnTarget(kind: DavKind, target: CaldavAccount, sourceUrl: string, knownHome?: string): Promise<string | null> {
+  const home = (knownHome ?? (await homeOf(kind, target))).replace(/\/?$/, "/");
   const folder = safeSegment(fileName(sourceUrl));
   if (!folder) return null;
   const url = new URL(`${folder}/`, home).toString();
@@ -184,14 +184,26 @@ export async function copyAllPlan(sourceAccountId: string, targetAccountId: stri
   const source = account(sourceAccountId);
   const target = account(targetAccountId);
   const out: CopyAllItem[] = [];
-  const cals = source.server_url ? await discoverCalendars(source) : [];
-  let books: { url: string; displayName: string }[] = [];
-  try { books = await discoverAddressBooks(source); } catch { /* no CardDAV on this account */ }
+  // The source's calendars and address books and the target's two home folders, all at once.
+  const [cals, books, calHome, bookHome] = await Promise.all([
+    source.server_url ? discoverCalendars(source) : Promise.resolve([]),
+    discoverAddressBooks(source).catch(() => [] as { url: string; displayName: string }[]), // no CardDAV on this account
+    target.server_url ? calendarHomeUrl(target).catch(() => null) : Promise.resolve(null),
+    addressBookHomeUrl(target).catch(() => null)
+  ]);
   for (const c of cals) out.push({ kind: "calendar", url: c.url, name: c.displayName, existingTargetUrl: null });
   for (const b of books) out.push({ kind: "addressbook", url: b.url, name: b.displayName, existingTargetUrl: null });
-  for (const it of out) {
-    try { it.existingTargetUrl = await sameFolderOnTarget(it.kind, target, it.url); } catch { /* new */ }
+  // Which of them already have a folder with that name on the target, four checks at a time.
+  let next = 0;
+  async function worker() {
+    while (next < out.length) {
+      const it = out[next++];
+      const home = it.kind === "calendar" ? calHome : bookHome;
+      if (!home) continue;
+      try { it.existingTargetUrl = await sameFolderOnTarget(it.kind, target, it.url, home); } catch { /* new */ }
+    }
   }
+  await Promise.all([worker(), worker(), worker(), worker()]);
   return out;
 }
 

@@ -667,6 +667,16 @@ input, textarea, select { user-select: text; }
 
 /* ---------- Settings overlay ---------- */
 .overlay { position: fixed; inset: 0; background: var(--overlay); display: flex; align-items: center; justify-content: center; z-index: 999; }
+/* Copy to...: each label on its own line, the dropdowns full width so long account and list names show. */
+.copy-to > label { display: block; margin: 12px 0 4px; font-size: 13px; }
+.copy-to select { display: block; width: 100%; box-sizing: border-box; background: var(--bg-field); border: 1px solid var(--border-strong); border-radius: 6px; padding: 6px 8px; color: var(--text); font-size: 13px; }
+.copy-to .copy-pick { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 13px; margin: 4px 0; font-weight: normal; }
+.copy-to .copy-pick-name { flex: 1 1 200px; overflow-wrap: anywhere; }
+.copy-to .copy-pick-where { color: var(--text-muted); font-size: 12px; margin-left: auto; }
+/* A "please wait" line with a turning ring (Copy to... while it reads the servers). */
+.wait-note { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg-field); font-size: 13px; }
+.wait-ring { flex: none; width: 14px; height: 14px; border: 2px solid var(--border-strong); border-top-color: var(--accent, #4a8); border-radius: 50%; animation: wait-turn 0.8s linear infinite; }
+@keyframes wait-turn { to { transform: rotate(360deg); } }
 .settings-modal { background: var(--bg-panel); border: 1px solid var(--border-strong); border-radius: 10px; width: 520px; max-height: 80vh; overflow-y: auto; padding: 20px; }
 .settings-modal h2 { margin-top: 0; }
 .account-card { background: var(--bg-card); border: 1px solid var(--border-strong); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
