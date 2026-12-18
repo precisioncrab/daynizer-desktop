@@ -8,7 +8,8 @@ interface Props {
   lists: TaskList[];
   subtasks: Task[];
   allCategories?: string[];
-  onUpdate: (id: string, patch: Partial<Task>) => void;
+  /** `newSubtasks`: subtasks typed before Save, created with it as one Undo step. */
+  onUpdate: (id: string, patch: Partial<Task>, newSubtasks?: string[]) => void;
   onDelete: (id: string) => void;
   onAddSubtask: (parentId: string, title: string) => void;
   onToggleComplete: (id: string) => void;
@@ -169,8 +170,7 @@ export default function DetailPanel({ task, lists, subtasks, allCategories = [],
       priority: priority as any,
       recurrence,
       tags: mergedTags
-    });
-    for (const t of pendingSubtasks) onAddSubtask(id, t);
+    }, pendingSubtasks);
     // Diff against what's already in the DB: anything without a real id is
     // new (create it); anything that dropped out of the working list but
     // still has a real id was removed (delete it). Untouched existing

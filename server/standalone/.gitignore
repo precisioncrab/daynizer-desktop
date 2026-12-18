@@ -1,0 +1,4 @@
+# Created on the box, never committed: secrets and data.
+config/users
+config/*.pem
+data/

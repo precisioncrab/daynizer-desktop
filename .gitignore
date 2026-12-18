@@ -22,3 +22,7 @@ server/.venv*
 server/build
 server/dist*
 __pycache__/
+
+# webext-linter output
+sca-review-*/
+xpi-review-*/

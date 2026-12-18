@@ -6,6 +6,7 @@
 // Run from the repo root: node scripts/test-dav-copy.mjs
 // With --core the copy runs over Node's core client (nodeDavFetch in caldav.ts),
 // the one the app uses since 2026-11-20; without it, over the global fetch.
+// With --addon it copies with the add-on's copy (thunderbird-addon/background/davcopy.ts).
 import { build } from "rolldown";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -137,7 +138,7 @@ const unfold = (t) => t.replace(/\r?\n[ \t]/g, "");
 let src, dst;
 try {
   const file = join(out, "davcopy.mjs");
-  await build({ input: resolve(here, "../electron/davcopy.ts"), platform: "node", output: { file, format: "esm" }, logLevel: "silent" });
+  await build({ input: resolve(here, process.argv.includes("--addon") ? "../thunderbird-addon/background/davcopy.ts" : "../electron/davcopy.ts"), platform: "node", output: { file, format: "esm" }, logLevel: "silent" });
   const D = await import(pathToFileURL(file).href);
   let copyFetch = globalThis.fetch;
   if (process.argv.includes("--core")) {

@@ -15,7 +15,8 @@ interface Props {
   accounts: CaldavAccountPublic[];
   onClose: () => void;
   /** After a copy: sync the target account so the copied items show up. */
-  onCopied: (targetAccountId: string) => void;
+  /** `only`: the one list or address book copied into, so just it syncs. */
+  onCopied: (targetAccountId: string, only?: { listId?: string; bookId?: string }) => void;
 }
 
 const NEW = "__new__";
@@ -58,12 +59,41 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
   const [allPlan, setAllPlan] = useState<CopyAllItem[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [targetUrl, setTargetUrl] = useState(NEW);
+  // The name of a new list or address book on the target (starts as the source's name).
+  const [newName, setNewName] = useState(request.mode === "one" ? request.sourceName : "");
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<CopyProgress | null>(null);
   const [outcomes, setOutcomes] = useState<CopyOutcome[] | null>(null);
   const [error, setError] = useState("");
   const [copiedNote, setCopiedNote] = useState("");
+  // The source account syncs first (waiting for a sync already running), so
+  // the copy has the changes made here that weren't on the server yet.
+  const [syncingFirst, setSyncingFirst] = useState(false);
+  const [syncNote, setSyncNote] = useState("");
+  // Bumped by "Allow access" (add-on) to read the target again.
+  const [reload, setReload] = useState(0);
+
+  // Every server address of the source and target accounts. The add-on needs
+  // Thunderbird's permission for each; on the desktop ensureHostPermission is
+  // always true.
+  const serverUrls = useMemo(() => {
+    const out: string[] = [];
+    for (const a of accounts) {
+      if (a.id !== request.sourceAccountId && a.id !== targetId) continue;
+      for (const u of [a.server_url, a.carddav_url]) if (u && !out.includes(u)) out.push(u);
+    }
+    return out;
+  }, [accounts, request.sourceAccountId, targetId]);
+
+  // Must run straight from a click, before any await (Thunderbird only shows
+  // the permission prompt during the click).
+  function allowAccess() {
+    window.api.accounts.ensureHostPermission(serverUrls).then((ok) => {
+      if (ok) { setError(""); setReload((n) => n + 1); }
+      else setError("Thunderbird didn't allow access to the servers, so nothing can be copied.");
+    }).catch((e: any) => setError(e?.message || String(e)));
+  }
 
   // Where the items can go on the chosen account.
   useEffect(() => {
@@ -90,7 +120,7 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
       }
     })();
     return () => { gone = true; };
-  }, [targetId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [targetId, reload]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => window.api.on("copy:progress", (p: CopyProgress) => setProgress(p)), []);
 
@@ -104,17 +134,36 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
   }, [loading]);
 
   async function run() {
+    // First, while the click still counts (see allowAccess).
+    const allowed = window.api.accounts.ensureHostPermission(serverUrls);
     setRunning(true); setError(""); setProgress(null);
     try {
+      if (!(await allowed)) throw new Error("Thunderbird didn't allow access to the servers, so nothing can be copied.");
+      setSyncingFirst(true);
+      setSyncNote("");
+      try {
+        // Copying one list or address book: sync just it (much faster than the whole account).
+        const only = request.mode === "one" ? (request.kind === "calendar" ? { listId: request.sourceId } : { bookId: request.sourceId }) : undefined;
+        const res = await window.api.accounts.sync(request.sourceAccountId, only);
+        const errs = res.flatMap((r) => r.errors ?? []);
+        if (errs.length) {
+          setSyncNote(`Before copying, the sync of ${sourceLabel} reported: ${errs.slice(0, 3).join("; ")}${errs.length > 3 ? ` (and ${errs.length - 3} more)` : ""}. A change it couldn't send to the server isn't in the copy.`);
+        }
+      } catch (e: any) {
+        setSyncNote(`Before copying, ${sourceLabel} couldn't sync (${e?.message || e}), so changes made here since its last sync aren't in the copy.`);
+      } finally {
+        setSyncingFirst(false);
+      }
       let out: CopyOutcome[];
       if (request.mode === "one") {
-        out = [await window.api.copy!.one(request.kind, request.sourceId, targetId, targetUrl === NEW ? null : targetUrl)];
+        out = [await window.api.copy!.one(request.kind, request.sourceId, targetId, targetUrl === NEW ? null : targetUrl, targetUrl === NEW ? (newName.trim() || null) : null)];
       } else {
         const items = (allPlan ?? []).filter((i) => picked.has(i.url)).map(({ kind, url, name }) => ({ kind, url, name }));
         out = await window.api.copy!.all(request.sourceAccountId, targetId, items);
       }
       setOutcomes(out);
-      onCopied(targetId);
+      const linked = request.mode === "one" ? out[0]?.linkedId : null;
+      onCopied(targetId, linked ? (request.mode === "one" && request.kind === "calendar" ? { listId: linked } : { bookId: linked }) : undefined);
     } catch (e: any) {
       setError(e?.message || String(e));
     } finally {
@@ -167,13 +216,19 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
               <>
                 <label style={{ marginTop: 10 }}>Into</label>
                 <select value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} disabled={running}>
-                  <option value={NEW}>New {kindWord(request.kind)} "{plan.sourceName}" (same name, color and kind)</option>
+                  <option value={NEW}>New {kindWord(request.kind)} (same color and kind; name below)</option>
                   {plan.collections.map((c) => (
                     <option key={c.url} value={c.url}>
                       Existing: {c.name}{c.url === plan.sameFolderUrl ? " (same folder name, probably an earlier copy)" : ""}
                     </option>
                   ))}
                 </select>
+                {targetUrl === NEW && (
+                  <>
+                    <label style={{ marginTop: 10 }}>Name of the new {kindWord(request.kind)}</label>
+                    <input value={newName} onChange={(e) => setNewName(e.target.value)} disabled={running} placeholder={plan.sourceName} />
+                  </>
+                )}
               </>
             )}
 
@@ -204,11 +259,18 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
 
             {running && (
               <div style={{ marginTop: 14, fontSize: 13 }}>
-                <ProgressLine p={progress} />
+                {syncingFirst
+                  ? <div style={{ display: "flex", alignItems: "center", gap: 10 }}><span className="wait-ring" />Syncing {sourceLabel} first, so the copy has your latest changes…</div>
+                  : <ProgressLine p={progress} />}
               </div>
             )}
 
             {error && <div style={{ color: "var(--danger, #d33)", fontSize: 13, marginTop: 10 }}>{error}</div>}
+            {error && __ADDON__ && !running && (
+              <div style={{ marginTop: 8 }}>
+                <button onClick={allowAccess}>Allow access</button>
+              </div>
+            )}
 
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
               <button onClick={onClose} disabled={running}>Cancel</button>
@@ -222,10 +284,11 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
             <div style={{ maxHeight: 420, overflowY: "auto" }}>
               {outcomes.map((o, i) => <Outcome key={i} o={o} />)}
             </div>
+            {syncNote && <p style={{ color: "var(--warn)", fontSize: 13 }}>{syncNote}</p>}
             <p style={{ color: "var(--text-muted)", fontSize: 12 }}>
               The copies now show under {targetLabel} after its sync. To see each item only once, right-click the old
               {request.mode === "one" && request.kind === "addressbook" ? " address book" : " list"} and choose Hide.
-              The full report is also in sync.log.
+              {__ADDON__ ? "" : "The full report is also in sync.log."}
             </p>
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", alignItems: "center", marginTop: 8 }}>
               {copiedNote && <span style={{ fontSize: 12, color: "var(--text-muted)" }}>{copiedNote}</span>}

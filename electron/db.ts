@@ -16,6 +16,10 @@ export interface TaskList {
   caldav_account_id: string | null;
   caldav_calendar_url: string | null;
   caldav_ctag: string | null;
+  /** When a sync found this list's calendar deleted on the server and made it
+   *  a local list here (ISO time). The sidebar marks it until the user picks
+   *  Keep as local list, Sync to (account) or Delete. */
+  server_gone_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -359,6 +363,7 @@ function migrate(db: DatabaseSync) {
   try { db.exec(`ALTER TABLE events ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE tasks ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE caldav_accounts ADD COLUMN carddav_url TEXT`); } catch { /* already present */ }
+  try { db.exec(`ALTER TABLE lists ADD COLUMN server_gone_at TEXT`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN exdates TEXT NOT NULL DEFAULT '[]'`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN overrides TEXT NOT NULL DEFAULT '[]'`); } catch { /* already present */ }
@@ -513,7 +518,7 @@ export function listUpdate(id: string, patch: Partial<TaskList>): TaskList {
   const current = db.prepare(`SELECT * FROM lists WHERE id = ?`).get(id) as unknown as TaskList;
   if (!current) throw new Error("List not found");
   const merged = { ...current, ...patch, updated_at: nowIso() };
-  const cols = ["name", "color", "sort_order", "caldav_account_id", "caldav_calendar_url", "caldav_ctag", "updated_at"];
+  const cols = ["name", "color", "sort_order", "caldav_account_id", "caldav_calendar_url", "caldav_ctag", "server_gone_at", "updated_at"];
   const vals = [
     merged.name,
     merged.color,
@@ -521,11 +526,12 @@ export function listUpdate(id: string, patch: Partial<TaskList>): TaskList {
     merged.caldav_account_id,
     merged.caldav_calendar_url,
     merged.caldav_ctag,
+    merged.server_gone_at ?? null,
     merged.updated_at
   ];
   assertBindable(`List "${merged.name}"`, cols, vals);
   db.prepare(
-    `UPDATE lists SET name=?, color=?, sort_order=?, caldav_account_id=?, caldav_calendar_url=?, caldav_ctag=?, updated_at=? WHERE id=?`
+    `UPDATE lists SET name=?, color=?, sort_order=?, caldav_account_id=?, caldav_calendar_url=?, caldav_ctag=?, server_gone_at=?, updated_at=? WHERE id=?`
   ).run(...vals, id);
   return db.prepare(`SELECT * FROM lists WHERE id = ?`).get(id) as unknown as TaskList;
 }
@@ -638,6 +644,16 @@ export function listDetachForeignSyncIdentity(listId: string, calendarUrl: strin
       if (hrefInCollection(r.caldav_href, calendarUrl)) continue;
       clear.run(r.id);
       changed++;
+    }
+    // A delete still waiting from the calendar this list used before: it must
+    // never be sent to the old calendar later (it would delete the item there,
+    // where another list may still use it). Dropped here, on this computer only
+    // (Fable review 2026-12-16, finding 2).
+    const tombs = db
+      .prepare(`SELECT id, caldav_href FROM ${table} WHERE list_id = ? AND deleted = 1 AND caldav_uid IS NOT NULL`)
+      .all(listId) as unknown as { id: string; caldav_href: string | null }[];
+    for (const r of tombs) {
+      if (!hrefInCollection(r.caldav_href, calendarUrl)) db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(r.id);
     }
   }
   return changed;
@@ -826,13 +842,17 @@ export function taskCreate(input: Partial<Task> & { list_id: string; title: stri
   const maxOrder = (
     db.prepare(`SELECT COALESCE(MAX(sort_order), -1) AS m FROM tasks WHERE list_id = ?`).get(input.list_id) as any
   ).m as number;
+  // A parent that's gone (a sync removed it while it was still on screen) would
+  // leave this task invisible: it's made at the top level instead (Fable review 2026-12-16).
+  let parentId = input.parent_id ?? null;
+  if (parentId && !db.prepare(`SELECT 1 AS x FROM tasks WHERE id = ? AND deleted = 0`).get(parentId)) parentId = null;
   db.prepare(
     `INSERT INTO tasks (id, list_id, parent_id, title, notes, due_date, start_date, priority, completed, completed_at, recurrence, tags, sort_order, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
   ).run(
     id,
     input.list_id,
-    input.parent_id ?? null,
+    parentId,
     input.title,
     input.notes ?? "",
     input.due_date ?? null,

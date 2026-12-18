@@ -6,6 +6,10 @@ export interface TaskList {
   caldav_account_id: string | null;
   caldav_calendar_url: string | null;
   caldav_ctag: string | null;
+  /** When a sync found this list's calendar deleted on the server and made it
+   *  a local list here (ISO time). The sidebar marks it until the user picks
+   *  Keep as local list, Sync to (account) or Delete. */
+  server_gone_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -274,6 +278,16 @@ declare global {
         merge: (sourceId: string, targetId: string) => Promise<{ tasks: number; events: number }>;
         rowCount: (id: string) => Promise<number>;
       };
+      /** File > Back up everything: every list as .ics; saving the .zip (desktop: a save dialog; add-on: a download). */
+      backup: {
+        lists: () => Promise<{ name: string; ics: string; count: number }[]>;
+        /** File > Restore from backup: every address book and list comes back as a new local one. */
+        restore: (input: { books: { name: string; vcf: string }[]; lists: { name: string; ics: string }[] }) => Promise<{
+          books: { name: string; id: string; contacts: number }[];
+          lists: { name: string; id: string; tasks: number; events: number; skipped: number }[];
+        }>;
+        saveZip: (fileName: string, bytes: Uint8Array) => Promise<{ ok: boolean; canceled?: boolean; path?: string }>;
+      };
       tasks: {
         all: () => Promise<Task[]>;
         byList: (listId: string) => Promise<Task[]>;
@@ -312,7 +326,7 @@ declare global {
       /** Copy to... (desktop only for now; absent in the add-on shim). */
       copy?: {
         plan: (kind: DavKind, sourceId: string, targetAccountId: string) => Promise<CopyPlan>;
-        one: (kind: DavKind, sourceId: string, targetAccountId: string, targetUrl: string | null) => Promise<CopyOutcome>;
+        one: (kind: DavKind, sourceId: string, targetAccountId: string, targetUrl: string | null, newName?: string | null) => Promise<CopyOutcome>;
         allPlan: (sourceAccountId: string, targetAccountId: string) => Promise<CopyAllItem[]>;
         all: (sourceAccountId: string, targetAccountId: string, items: { kind: DavKind; url: string; name: string }[]) => Promise<CopyOutcome[]>;
       };
@@ -368,7 +382,8 @@ declare global {
         linkList: (listId: string, accountId: string, calendarUrl: string) => Promise<void>;
         connectCalendar: (accountId: string, calendarUrl: string, displayName: string, color?: string | null) => Promise<TaskList>;
         unlinkList: (listId: string) => Promise<void>;
-        sync: (accountId: string) => Promise<{ listId: string; pulled: number; pushed: number; errors: string[] }[]>;
+        /** `only`: just one list or address book (Copy to...). */
+        sync: (accountId: string, only?: { listId?: string; bookId?: string }) => Promise<{ listId: string; pulled: number; pushed: number; errors: string[]; wentLocal?: string }[]>;
         createServerCalendar: (accountId: string, name: string, existingListId?: string) => Promise<TaskList>;
         deleteServerCalendar: (accountId: string, calendarUrl: string) => Promise<void>;
         /** Auto-create default collections (Calendar / Contacts) on a server

@@ -1,0 +1,27 @@
+# Radicale settings for the standalone setup (paths are inside the container).
+# Mounted read-only at /config; restart the container after changing this file.
+
+[server]
+hosts = 0.0.0.0:5232
+ssl = True
+certificate = /config/cert.pem
+key = /config/key.pem
+
+[auth]
+type = htpasswd
+htpasswd_filename = /config/users
+htpasswd_encryption = bcrypt
+# Seconds to wait after a wrong password (slows down guessing).
+delay = 2
+
+[rights]
+type = from_file
+file = /config/rights
+
+[storage]
+filesystem_folder = /data/collections
+# Every change becomes a git commit naming the user who made it.
+hook = [ -d .git ] || { git init -q && printf '.Radicale.cache\n.Radicale.lock\n.Radicale.tmp-*\n' > .gitignore; }; git add -A && (git diff --cached --quiet || git commit -q -m "Changes by %(user)s")
+
+[logging]
+level = info

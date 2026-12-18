@@ -245,6 +245,23 @@ Most CalDAV/CardDAV servers auto-discover from a base URL — paste that and the
 Notes: usernames with spaces can break discovery on some servers — avoid them if possible. Synology
 doesn't support two-factor auth for third-party CalDAV/CardDAV clients; use your normal password.
 
+## Backing up and restoring
+
+**Back up:** File > Back up everything… saves one `.zip` named `Daynizer backup <date>.zip`. Inside it,
+`Contacts/` holds one `.vcf` per address book and `Lists/` one `.ics` per list or calendar (tasks,
+events, reminders, subtasks). Any contacts or calendar app can open those files too. Before a big
+change (like Merge multiple in Clean up > Duplicates), make one.
+
+**Restore:** File > Restore from backup…, choose the `.zip` (no need to unzip it), tick what to bring
+back, and click Restore. Each address book and list comes back as a **new** one on this computer,
+named like its file ("(restored)" is added when the name is taken). Nothing that's already in
+Daynizer changes. To put one back on a server, link it in Settings, preferably to a new server
+address book or calendar: if the originals are still on that server, you would have two of each.
+
+**One address book only:** Contacts > Import vCard… takes a single `.vcf` (from the backup or any
+other app) into any address book or a new one. Unlike a restore, it matches contacts already in
+Daynizer and only adds what's missing.
+
 ## Features
 
 **Tasks**

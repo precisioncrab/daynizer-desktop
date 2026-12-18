@@ -14,11 +14,14 @@ import ContactsView from "./components/ContactsView";
 import MailingListView from "./components/MailingListView";
 import ImportVCardModal from "./components/ImportVCardModal";
 import CopyToModal, { type CopyRequest } from "./components/CopyToModal";
+import RestoreBackupModal from "./components/RestoreBackupModal";
 import { loadHiddenLists, storeHiddenLists } from "./listsHidden";
 import ContactsSidebar, { CleanupItem } from "./components/ContactsSidebar";
 import ContactDetailPanel from "./components/ContactDetailPanel";
 import { ContactFilter, LabelColors, contactCategories, contactGroupLabels, contactLabels, dropFromFilter, filterBooks, filterFirstBook, filterHas, toggleInFilter } from "./contactUtils";
 import { createCleanup, VIEWS as CLEANUP_VIEWS } from "./cleanup/controller.js";
+import { makeZip } from "./cleanup/lib/zip.js";
+import { safeFileName, todayStamp } from "./cleanup/lib/backup.js";
 import { omemoTier } from "./cleanup/lib/omemo.js";
 import { LINKS as CLEANUP_LINKS, openLink } from "./cleanup/lib/links.js";
 import "./cleanup/cleanup.css";
@@ -33,6 +36,7 @@ import ProWall from "./components/ProWall";
 import TrialBanner from "./components/TrialBanner";
 import { Task, TaskList, CaldavAccountPublic, CalendarEvent, Contact, AddressBook, EventOverride, Entitlement, ManualUpdate } from "./types";
 import UpdateBanner from "./components/UpdateBanner";
+import NudgeBanner from "./components/NudgeBanner";
 import { selectWidth } from "./selectWidth";
 import { readStoredDate } from "./dates";
 import { ThemePref, applyTheme, getThemePref, normalizeTheme } from "./theme";
@@ -240,6 +244,7 @@ export default function App() {
   const [contactMenu, setContactMenu] = useState<{ x: number; y: number; contact: Contact } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [copyRequest, setCopyRequest] = useState<CopyRequest | null>(null);
+  const [showRestore, setShowRestore] = useState(false);
   const [hiddenListIds, setHiddenListIds] = useState<string[]>(loadHiddenLists);
   const [settingsPane, setSettingsPane] = useState<"accounts" | "calendars" | "contacts" | "sync" | "server" | "notifications" | "license" | undefined>(undefined);
   // Freemium tier (Thunderbird add-on only; window.api.entitlement is absent on
@@ -545,6 +550,9 @@ export default function App() {
       onSetView: (view: string) => cleanupHooks.current.onSetView(view),
       hideChatList: () => cleanupHooks.current.hideChatList(),
       scopeBooks: () => cleanupHooks.current.scopeBooks(),
+      // Back up first… on Merge multiple: the desktop's save dialog, the add-on's download.
+      saveZip: async (files: { name: string; text: string }[], fileName: string) =>
+        !!(await window.api.backup.saveZip(fileName, makeZip(files)))?.ok,
       // Counts and busy state for the sidebar: one redraw per frame at most.
       onUpdate: () => {
         if (tickQueued) return;
@@ -819,6 +827,8 @@ export default function App() {
       window.api.on("shortcut:apply-view", (id: string) => savedViewMenuRef.current.apply(id)),
       window.api.on("shortcut:save-view", () => savedViewMenuRef.current.save()),
       window.api.on("shortcut:new-list", () => setForceAddingList(true)),
+      window.api.on("shortcut:backup", () => backupEverything()),
+      window.api.on("shortcut:restore", () => setShowRestore(true)),
       window.api.on("shortcut:focus-search", () => searchInputRef.current?.focus()),
       window.api.on("shortcut:sync-now", () => runSync()),
       window.api.on("shortcut:undo", () => undoRef.current()),
@@ -882,7 +892,11 @@ export default function App() {
   }
 
   const visibleTasks = useMemo(() => {
-    const tasks = shownTasks;
+    // A subtask whose parent is gone (removed by a sync, or never pulled) was
+    // drawn nowhere: the table nests subtasks under a shown parent only. It
+    // shows at the top level instead (Fable review 2026-12-16).
+    const known = new Set(shownTasks.map((t) => t.id));
+    const tasks = shownTasks.map((t) => (t.parent_id && !known.has(t.parent_id) ? { ...t, parent_id: null } : t));
     let base = tasks;
     if (scope === "today") {
       const now = new Date();
@@ -1342,7 +1356,7 @@ export default function App() {
     selectTask(t.id);
     setFocusTitleId(t.id);
     scheduleDirtySync();
-    lastActionRef.current = async () => { await window.api.tasks.delete(t.id, true); };
+    lastActionRef.current = async () => { await undoTaskCreate(t.id); };
   }
 
   /** Drop `draggedId` in front of `targetId` among its visible siblings and
@@ -1402,18 +1416,31 @@ export default function App() {
     selectTask(t.id);
     setFocusTitleId(t.id);
     scheduleDirtySync();
-    lastActionRef.current = async () => { await window.api.tasks.delete(t.id, true); };
+    lastActionRef.current = async () => { await undoTaskCreate(t.id); };
   }
 
-  async function updateTask(id: string, patch: Partial<Task>) {
+  /** A task's edit, plus any subtasks typed in the detail panel before Save:
+   *  one Undo step undoes all of it. (The subtasks used to be a separate Undo
+   *  step racing the edit's, so Undo took back the edit and left the subtask:
+   *  Arlis's test 2026-12-16.) */
+  async function updateTask(id: string, patch: Partial<Task>, newSubtasks: string[] = []) {
     const prev = tasks.find((t) => t.id === id);
     const before = prev
       ? (Object.fromEntries(Object.keys(patch).map((k) => [k, (prev as any)[k]])) as Partial<Task>)
       : null;
-    await window.api.tasks.update(id, patch);
+    const updated = await window.api.tasks.update(id, patch);
+    const created: string[] = [];
+    for (const title of newSubtasks) {
+      created.push((await window.api.tasks.create({ list_id: updated.list_id, parent_id: id, title })).id);
+    }
     await loadTasks();
     scheduleDirtySync();
-    if (before) lastActionRef.current = async () => { await window.api.tasks.update(id, before); };
+    if (before || created.length) {
+      lastActionRef.current = async () => {
+        for (const c of created.reverse()) await undoTaskCreate(c);
+        if (before) await window.api.tasks.update(id, before);
+      };
+    }
   }
 
   async function toggleComplete(id: string) {
@@ -1473,7 +1500,7 @@ export default function App() {
     const t = await window.api.tasks.create({ list_id: parent.list_id, parent_id: parentId, title });
     await loadTasks();
     scheduleDirtySync();
-    lastActionRef.current = async () => { await window.api.tasks.delete(t.id, true); };
+    lastActionRef.current = async () => { await undoTaskCreate(t.id); };
   }
 
   async function createList(name: string, color?: string) {
@@ -1585,6 +1612,48 @@ export default function App() {
     await loadLists();
   }
 
+  /** File > Back up everything: one .zip with every address book (.vcf, from the
+   *  clean-up tools, so Thunderbird's own books too in the add-on) and every
+   *  list or calendar (.ics), files any address book, calendar or server imports. */
+  async function backupEverything() {
+    try {
+      const contacts = await cleanup.backupFiles("Contacts/");
+      const lists = await window.api.backup.lists();
+      const used = new Map<string, number>();
+      const listFiles = lists.filter((l) => l.count > 0).map((l) => {
+        const base = safeFileName(l.name, "List");
+        const n = (used.get(base.toLowerCase()) ?? 0) + 1;
+        used.set(base.toLowerCase(), n);
+        return { name: `Lists/${n === 1 ? base : `${base} (${n})`}.ics`, text: l.ics };
+      });
+      const files = [...contacts.files, ...listFiles];
+      if (!files.length) {
+        setSyncMsg("Nothing to back up yet.");
+        setTimeout(() => setSyncMsg(null), 5000);
+        return;
+      }
+      const fileName = `Daynizer backup ${todayStamp()}.zip`;
+      const res = await window.api.backup.saveZip(fileName, makeZip(files));
+      if (res?.ok) {
+        const items = listFiles.length ? lists.reduce((n, l) => n + l.count, 0) : 0;
+        setSyncMsg(`Backed up ${contacts.contacts} contact(s) from ${contacts.books} address book(s) and ${items} task(s) and event(s) from ${listFiles.length} list(s) to ${res.path}`);
+        setTimeout(() => setSyncMsg(null), 8000);
+      }
+    } catch (err: any) {
+      setSyncMsg(`Backup failed: ${err?.message || err}`);
+      setTimeout(() => setSyncMsg(null), 8000);
+    }
+  }
+
+  /** Undo of a new task: removed outright while it was never uploaded; once it
+   *  was, deleted the normal way so the next sync deletes it on the server too.
+   *  (A hard delete of an uploaded task left its server copy, which the next
+   *  sync pulled back as a new task: Fable review 2026-12-16, finding 8.) */
+  async function undoTaskCreate(id: string) {
+    const row = (await window.api.tasks.all()).find((x) => x.id === id);
+    await window.api.tasks.delete(id, !row?.caldav_uid);
+  }
+
   async function exportList(id: string) {
     try {
       const res = await window.api.lists.export(id);
@@ -1602,6 +1671,23 @@ export default function App() {
   // sync touches the server, but KEEP the list and its tasks here (and on the
   // server) -- syncing simply stops for this list. (Contrast deleteList, which
   // removes both copies.)
+  /** Right-click a list marked "Deleted on server", Keep as local list: clears
+   *  the mark; the list and its tasks stay as they are. */
+  async function keepListLocal(id: string) {
+    await window.api.lists.update(id, { server_gone_at: null });
+    await loadLists();
+  }
+
+  /** The sync message: errors first, then lists whose calendar was deleted on
+   *  the server and that are now local here (sync marks them in the sidebar). */
+  function syncSummary(pulled: number, pushed: number, errors: string[], wentLocal: string[]): string {
+    const gone = wentLocal.length
+      ? `${wentLocal.length === 1 ? "1 list was" : `${wentLocal.length} lists were`} deleted on the server and ${wentLocal.length === 1 ? "is" : "are"} now local here: ${wentLocal.join(", ")}.`
+      : "";
+    if (errors.length) return `Synced with errors: ${errors[0]}${gone ? ` ${gone}` : ""}`;
+    return gone ? `Synced: ${pulled} pulled, ${pushed} pushed. ${gone}` : `Synced: ${pulled} pulled, ${pushed} pushed.`;
+  }
+
   async function removeList(id: string) {
     const list = lists.find((l) => l.id === id);
     if (list?.caldav_account_id) await window.api.accounts.unlinkList(id);
@@ -1616,33 +1702,35 @@ export default function App() {
     syncInFlight.current = true;
     setSyncing(true);
     if (!auto) setSyncMsg(null);
+    let msgHold = 6000;
     try {
       const accounts = await window.api.accounts.all();
       let pulled = 0, pushed = 0, errors: string[] = [];
+      const wentLocal: string[] = [];
       for (const acc of accounts) {
         const res = await window.api.accounts.sync(acc.id);
-        for (const r of res) { pulled += r.pulled; pushed += r.pushed; errors.push(...r.errors); }
+        for (const r of res) { pulled += r.pulled; pushed += r.pushed; errors.push(...r.errors); if (r.wentLocal) wentLocal.push(r.wentLocal); }
       }
+      if (wentLocal.length) msgHold = 15000;
       await loadTasks();
       await loadLists();
       await loadEvents();
       await loadContacts();
       await loadAddressBooks();
-      if (errors.length) setSyncMsg(`Synced with errors: ${errors[0]}`);
-      else if (!auto || pulled || pushed) setSyncMsg(`Synced: ${pulled} pulled, ${pushed} pushed.`);
+      if (errors.length || wentLocal.length || !auto || pulled || pushed) setSyncMsg(syncSummary(pulled, pushed, errors, wentLocal));
     } catch (err: any) {
       setSyncMsg(err?.message || String(err));
     } finally {
       syncInFlight.current = false;
       setSyncing(false);
-      setTimeout(() => setSyncMsg(null), 6000);
+      setTimeout(() => setSyncMsg(null), msgHold);
     }
   }
 
   /** Sync a single account immediately (used right after linking a calendar to a list,
    *  so its tasks show up without waiting for the next manual Sync Now). */
-  async function syncAccountNow(accountId: string) {
-    const res = await window.api.accounts.sync(accountId);
+  async function syncAccountNow(accountId: string, only?: { listId?: string; bookId?: string }) {
+    const res = await window.api.accounts.sync(accountId, only);
     await loadTasks();
     await loadLists();
     await loadEvents();
@@ -1656,14 +1744,15 @@ export default function App() {
 
   /** Same as syncAccountNow but surfaces a toolbar message, used by the sidebar's
    *  per-list "Sync now" right-click action. */
-  async function syncListAccount(accountId: string) {
+  async function syncListAccount(accountId: string, only?: { listId?: string; bookId?: string }) {
     setSyncing(true);
     setSyncMsg(null);
     try {
-      const res = await syncAccountNow(accountId);
+      const res = await syncAccountNow(accountId, only);
       let pulled = 0, pushed = 0, errors: string[] = [];
-      for (const r of res) { pulled += r.pulled; pushed += r.pushed; errors.push(...r.errors); }
-      setSyncMsg(errors.length ? `Synced with errors: ${errors[0]}` : `Synced: ${pulled} pulled, ${pushed} pushed.`);
+      const wentLocal: string[] = [];
+      for (const r of res) { pulled += r.pulled; pushed += r.pushed; errors.push(...r.errors); if (r.wentLocal) wentLocal.push(r.wentLocal); }
+      setSyncMsg(syncSummary(pulled, pushed, errors, wentLocal));
     } catch (err: any) {
       setSyncMsg(err?.message || String(err));
     } finally {
@@ -1773,7 +1862,7 @@ export default function App() {
           onSetThunderbirdBookColor={setThunderbirdBookColor}
           onRenameThunderbirdBook={renameThunderbirdBookAsked}
           onDisconnectBook={disconnectBook}
-          onCopyBook={window.api.copy ? (b) => {
+          onCopyBook={window.api.copy && !proLocked ? (b) => {
             if (b.carddav_account_id) setCopyRequest({ mode: "one", kind: "addressbook", sourceId: b.id, sourceName: b.name, sourceAccountId: b.carddav_account_id });
           } : undefined}
           onDeleteBook={deleteBook}
@@ -1812,12 +1901,13 @@ export default function App() {
         onSetListColor={setListColor}
         onDeleteList={deleteList}
         onRemoveList={removeList}
+        onKeepListLocal={keepListLocal}
         onRenameList={renameList}
         onExportList={exportList}
         onMergeList={mergeList}
         onSyncListToServer={syncListToServer}
         onSyncList={syncListAccount}
-        onCopyList={window.api.copy ? (id) => {
+        onCopyList={window.api.copy && !proLocked ? (id) => {
           const l = lists.find((x) => x.id === id);
           if (l?.caldav_account_id) setCopyRequest({ mode: "one", kind: "calendar", sourceId: id, sourceName: l.name, sourceAccountId: l.caldav_account_id });
         } : undefined}
@@ -1843,6 +1933,8 @@ export default function App() {
           <AddonMenuBar
             onNewTask={() => createTaskInScope()}
             onNewList={() => setForceAddingList(true)}
+            onBackup={() => backupEverything()}
+            onRestore={() => setShowRestore(true)}
             onUndo={() => undoRef.current()}
             onSettings={() => setShowSettings(true)}
             onSearch={() => searchInputRef.current?.focus()}
@@ -2040,6 +2132,13 @@ export default function App() {
         )}
         {manualUpdate && <UpdateBanner key={manualUpdate.version} update={manualUpdate} />}
         {entitlement && <TrialBanner entitlement={entitlement} onEnterLicense={openLicense} />}
+        <NudgeBanner
+          isAddon={IS_ADDON}
+          blocked={
+            (!!entitlement && entitlement.tier !== "pro")
+            || (!!manualUpdate && (() => { try { return localStorage.getItem("dismissedUpdateVersion") !== manualUpdate.version; } catch { return true; } })())
+          }
+        />
       </div>
 
       <div className="right-rail">
@@ -2151,7 +2250,20 @@ export default function App() {
           initialPane={settingsPane}
           onClose={() => { setShowSettings(false); setSettingsPane(undefined); loadEntitlement(); }}
           onEntitlementChanged={setEntitlement}
-          onListsChanged={() => { loadLists(); loadTasks(); loadAccounts(); loadAddressBooks(); loadContacts(); }}
+          onListsChanged={async () => {
+            // Settings can now remove lists (Remove account or a disconnect, with
+            // "Remove from Daynizer"), so drop them from the selections too and
+            // reload events, or their calendar items linger until a restart.
+            const fresh = await window.api.lists.all();
+            setLists(fresh);
+            const remaining = new Set(fresh.map((l) => l.id));
+            setScope((prev) => pruneSelection(prev, remaining));
+            setCalendarListFilter((prev) => pruneSelection(prev, remaining) as CalendarLists);
+            const freshBooks = new Set(((await window.api.addressbooks?.all()) ?? []).map((b) => b.id));
+            const goneBooks = addressBooks.filter((b) => !freshBooks.has(b.id)).map((b) => b.id);
+            if (goneBooks.length) setContactFilter((f) => goneBooks.reduce((acc, id) => dropFromFilter(acc, "book", id), f));
+            loadTasks(); loadEvents(); loadAccounts(); loadAddressBooks(); loadContacts();
+          }}
           onSyncAccount={syncAccountNow}
           onReviewDuplicates={() => { setShowSettings(false); setMainView("contacts"); setContactsMode("duplicates"); }}
           onImportVCard={() => { setShowSettings(false); setMainView("contacts"); setShowImport(true); }}
@@ -2163,7 +2275,7 @@ export default function App() {
           onSetDefaultTasksView={setDefaultTasksView}
           defaultCalendarView={defaultCalendarView}
           onSetDefaultCalendarView={setDefaultCalendarView}
-          onCopyAccount={window.api.copy ? (id) => setCopyRequest({ mode: "all", sourceAccountId: id }) : undefined}
+          onCopyAccount={window.api.copy && !proLocked ? (id) => setCopyRequest({ mode: "all", sourceAccountId: id }) : undefined}
         />
       )}
 
@@ -2172,9 +2284,23 @@ export default function App() {
           request={copyRequest}
           accounts={accounts}
           onClose={() => setCopyRequest(null)}
-          onCopied={async (targetId) => {
+          onCopied={async (targetId, only) => {
             await loadAccounts();
-            try { await syncAccountNow(targetId); } catch { /* the next sync picks it up */ }
+            // Shows "Syncing..." and the result in the toolbar, so the copied
+            // items visibly arrive (it can take a while for a big book).
+            await syncListAccount(targetId, only);
+          }}
+        />
+      )}
+      {showRestore && (
+        <RestoreBackupModal
+          onClose={() => setShowRestore(false)}
+          onRestored={async () => {
+            await loadLists();
+            await loadTasks();
+            await loadEvents();
+            await loadAddressBooks();
+            await loadContacts();
           }}
         />
       )}

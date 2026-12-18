@@ -33,6 +33,8 @@ interface Props {
   onForceAddingHandled?: () => void;
   onDeleteList: (id: string) => void;
   onRemoveList: (id: string) => void;
+  /** Right-click a list marked "Deleted on server", Keep as local list: clears the mark. */
+  onKeepListLocal?: (id: string) => void;
   onRenameList: (id: string, name: string) => void;
   onExportList: (id: string) => void;
   /** Right-click, Merge into…: move every task and event into another list, then remove this one. */
@@ -74,6 +76,7 @@ export default function Sidebar({
   onForceAddingHandled,
   onDeleteList,
   onRemoveList,
+  onKeepListLocal,
   onRenameList,
   onExportList,
   onMergeList,
@@ -231,9 +234,11 @@ export default function Sidebar({
           ) : (
             <div
               key={l.id}
-              className={`sidebar-item ${isSelected(l.id) ? "active" : ""}`}
+              className={`sidebar-item ${isSelected(l.id) ? "active" : ""}${l.server_gone_at ? " list-server-gone" : ""}`}
               style={{ "--accent": l.color } as any}
-              title="Click to show this list. Ctrl+click to add it to the selection."
+              title={l.server_gone_at
+                ? "Its calendar was deleted on the server, so it's a local list here now. Right-click to keep it, sync it to a server again, or delete it."
+                : "Click to show this list. Ctrl+click to add it to the selection."}
               onClick={(e) => onSelect(l.id, additive(e))}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -244,6 +249,7 @@ export default function Sidebar({
               <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
                 {l.name}{l.caldav_calendar_url ? " ⇄" : ""}
               </span>
+              {l.server_gone_at && <span className="list-gone-tag">Deleted on server</span>}
               {openCount(l.id) > 0 && <span className="count">{openCount(l.id)}</span>}
             </div>
           )
@@ -329,6 +335,12 @@ export default function Sidebar({
               info: syncPlace(listMenu.list.caldav_account_id, listMenu.list.caldav_calendar_url, accounts),
               title: listMenu.list.caldav_calendar_url ?? undefined
             },
+            ...(listMenu.list.server_gone_at
+              ? [
+                  { info: "Its calendar was deleted on the server." },
+                  ...(onKeepListLocal ? [{ label: "Keep as local list", onClick: () => onKeepListLocal(listMenu.list.id) }] : [])
+                ]
+              : []),
             { separator: true as const },
             ...(listMenu.list.caldav_account_id
               ? [{ label: "Sync now", onClick: () => onSyncList(listMenu.list.caldav_account_id!) }]

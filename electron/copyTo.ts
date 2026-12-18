@@ -123,24 +123,32 @@ function listColor(davColor: string | null): string | null {
   return m ? `#${m[1].toLowerCase()}` : null;
 }
 
+/** A folder name for a new collection from the name the user gave it ("Copy test" -> "copy-test"). */
+function folderFromName(name: string): string {
+  return name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "copy";
+}
+
 async function runOne(
   kind: DavKind,
   src: { account: CaldavAccount; url: string; name: string; color: string | null },
   target: CaldavAccount,
   targetUrl: string | null,
   reuseSameFolder: boolean,
-  onProgress: (p: CopyProgress) => void
+  onProgress: (p: CopyProgress) => void,
+  newName: string | null = null
 ): Promise<CopyOutcome> {
   const S = { ...endpoint(src.account, src.url), url: src.url };
   try {
-    const info = await collectionInfo(S, src.url);
+    const read = await collectionInfo(S, src.url);
+    // A new collection gets the name the user typed (Copy to... > New), the rest from the source.
+    const info = newName && !targetUrl ? { ...read, displayName: newName } : read;
     if (info.kind && info.kind !== kind) throw new Error(`The source is not ${kind === "calendar" ? "a calendar" : "an address book"}.`);
     let url = targetUrl;
     let create = false;
     if (!url && reuseSameFolder) url = await sameFolderOnTarget(kind, target, src.url);
     if (!url) {
       const home = await homeOf(kind, target);
-      url = await freeCollectionUrl(endpoint(target, home), home, safeDecode(fileName(src.url)));
+      url = await freeCollectionUrl(endpoint(target, home), home, newName ? folderFromName(newName) : safeDecode(fileName(src.url)));
       create = true;
     }
     if (target.id === src.account.id && samePath(url, src.url)) throw new Error("The source and the target are the same collection.");
@@ -172,10 +180,11 @@ export async function copyOne(
   sourceId: string,
   targetAccountId: string,
   targetUrl: string | null,
-  onProgress: (p: CopyProgress) => void
+  onProgress: (p: CopyProgress) => void,
+  newName: string | null = null
 ): Promise<CopyOutcome> {
   const src = sourceOf(kind, sourceId);
-  return runOne(kind, src, account(targetAccountId), targetUrl, false, (p) => onProgress({ ...p, collection: src.name }));
+  return runOne(kind, src, account(targetAccountId), targetUrl, false, (p) => onProgress({ ...p, collection: src.name }), targetUrl ? null : (newName?.trim() || null));
 }
 
 /** Copy everything to...: every calendar and address book on the source

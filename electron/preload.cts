@@ -19,6 +19,11 @@ const api = {
     rowCount: (id: string) => ipcRenderer.invoke("lists:rowCount", id),
     export: (id: string) => ipcRenderer.invoke("lists:export", id)
   },
+  backup: {
+    lists: () => ipcRenderer.invoke("backup:lists"),
+    restore: (input: any) => ipcRenderer.invoke("backup:restore", input),
+    saveZip: (fileName: string, bytes: Uint8Array) => ipcRenderer.invoke("files:saveZip", fileName, bytes)
+  },
   tasks: {
     all: () => ipcRenderer.invoke("tasks:all"),
     byList: (listId: string) => ipcRenderer.invoke("tasks:byList", listId),
@@ -48,8 +53,8 @@ const api = {
   },
   copy: {
     plan: (kind: string, sourceId: string, targetAccountId: string) => ipcRenderer.invoke("copy:plan", kind, sourceId, targetAccountId),
-    one: (kind: string, sourceId: string, targetAccountId: string, targetUrl: string | null) =>
-      ipcRenderer.invoke("copy:one", kind, sourceId, targetAccountId, targetUrl),
+    one: (kind: string, sourceId: string, targetAccountId: string, targetUrl: string | null, newName?: string | null) =>
+      ipcRenderer.invoke("copy:one", kind, sourceId, targetAccountId, targetUrl, newName ?? null),
     allPlan: (sourceAccountId: string, targetAccountId: string) => ipcRenderer.invoke("copy:allPlan", sourceAccountId, targetAccountId),
     all: (sourceAccountId: string, targetAccountId: string, items: any[]) => ipcRenderer.invoke("copy:all", sourceAccountId, targetAccountId, items)
   },
@@ -89,7 +94,7 @@ const api = {
     connectCalendar: (accountId: string, calendarUrl: string, displayName: string, color?: string | null) =>
       ipcRenderer.invoke("accounts:connectCalendar", accountId, calendarUrl, displayName, color),
     unlinkList: (listId: string) => ipcRenderer.invoke("accounts:unlinkList", listId),
-    sync: (accountId: string) => ipcRenderer.invoke("accounts:sync", accountId),
+    sync: (accountId: string, only?: { listId?: string; bookId?: string }) => ipcRenderer.invoke("accounts:sync", accountId, only),
     createServerCalendar: (accountId: string, name: string, existingListId?: string) =>
       ipcRenderer.invoke("accounts:createServerCalendar", accountId, name, existingListId),
     deleteServerCalendar: (accountId: string, calendarUrl: string) => ipcRenderer.invoke("accounts:deleteServerCalendar", accountId, calendarUrl),

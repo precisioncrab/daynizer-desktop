@@ -1,3 +1,106 @@
+Daynizer v0.9.5
+
+Changes since v0.9.4. Daynizer remains beta, pre-1.0, keep a backup of anything important.
+
+- **Fixed: deleting one of two copies of a contact, task or event could delete it everywhere.** In the
+  Thunderbird add-on, two syncs could run at the same time and add every item twice, both copies
+  pointing at the same item on the server. Deleting one copy (by hand, or by merging duplicates) then
+  deleted the server's only copy, and the other copy disappeared at the next sync. Now a delete never
+  removes the server's item while another copy here still uses it, in the add-on and the desktop app;
+  the add-on runs one sync at a time; and the add-on removes such extra copies by itself before each
+  sync, on this computer only, keeping the one with unsaved edits and its subtasks and reminders.
+- **Fixed: a task, event or contact the server refused could disappear.** When a server refused an
+  upload (a read-only calendar, a contact photo too large, the item changed on the server meanwhile),
+  Daynizer still marked it as sent, and the next sync removed it here too, with no error. Now the
+  refusal shows as a sync error and the item waits for the next sync.
+- **Fixed: other ways a delete could reach the wrong place.** A delete waiting in a list that was then
+  connected to another calendar is no longer sent to the old one; the same server item connected
+  through two lists or address books is never deleted while the other still uses it; Undo of a new
+  task after it synced no longer brings it back as a copy; the desktop's sync on quit waits for a
+  running sync.
+- **Fixed: a subtask could become invisible** when its parent task was removed by a sync while still
+  on screen. It now shows at the top level, and a new subtask is never attached to a task that's gone.
+- **Faster sync in Thunderbird.** The add-on saved its whole database after every item a sync
+  brought in, so a new address book of 300 contacts took 7 minutes to fill. It now saves every few
+  seconds during a sync and once at the end.
+- **Copy to... syncs first.** It waits for a sync already running, then syncs the list or address book
+  it copies, so changes made here that weren't on the server yet are in the copy. After the copy, only
+  the new copy syncs (seconds, not the whole account), shown in the toolbar with its result.
+- **Back up everything to one file.** File > Back up everything… saves a .zip with every address book
+  as a .vcf file and every list or calendar as an .ics file, standard files any address book, calendar
+  app or server can import. In the Thunderbird add-on it includes Thunderbird's own address books too.
+  Merge multiple has a Back up first… button for the address books before a big merge.
+- **Undo after Save takes back the new subtasks too.** Subtasks typed in the task panel before Save
+  are part of that Save's Undo; Undo used to take back the edit and leave the subtask.
+- **Restore from backup.** File > Restore from backup… takes the backup `.zip` as it is and brings back
+  the address books and lists you tick, each as a new one on this computer. Nothing already in
+  Daynizer changes. Steps are in the README under "Backing up and restoring".
+- **Copy to...: name the new list or address book.** Copying into a new one now asks for its name,
+  filled in with the original's name.
+- **Contacts: merge many duplicates at once.** Contacts > Clean up > Duplicates > Merge multiple… lists every
+  group with a checkbox. Identical cards (the same in every field) start checked: merging keeps one and
+  deletes the copies. Cards that only look alike start unchecked; check one to merge it with everything
+  kept, or Review it. Uncheck what you want left alone, click Merge, and Undo puts every card back.
+- **Thunderbird add-on: Copy to... (Pro).** Right-click a list or an address book that is on a server
+  and choose Copy to..., or use Settings > Accounts > Copy everything to..., exactly as in the desktop
+  app: each item goes from server to server as it is, nothing on the old server changes and nothing on
+  the new one is replaced. Part of Daynizer Pro (and the trial). Thunderbird has to trust both servers'
+  certificates; if it doesn't yet, the dialog says how, and Allow access asks Thunderbird for access to
+  a server when it is missing.
+- **Thunderbird add-on: "NetworkError" now says what to do.** When Thunderbird won't connect to a
+  server (most often a self-signed certificate it doesn't trust yet), Test connection, adding an account,
+  finding calendars and address books, and Sync now give the steps to trust it, with your server's
+  address filled in: Settings, Privacy & Security, Manage Certificates…, Servers, Add Exception….
+- **A list deleted on another device no longer fails every sync.** When its calendar is gone from the
+  server, the next sync makes it a local list here instead of showing "no longer exists on the server"
+  each time. Every task stays, including changes that never synced. The list is marked "Deleted on
+  server" in the sidebar until you right-click it and choose Keep as local list, Sync to (your account)
+  to put it back on the server, or Delete. Daynizer checks the server's list of calendars first, so a
+  wrong address or a server problem never does this. Deleting a list whose calendar is already gone no
+  longer shows a server error.
+- **Thunderbird add-on: Sync no longer fails with "Receiving end does not exist."** After a pause,
+  Thunderbird puts the add-on's background to sleep, and the first request could arrive while it was
+  waking up. The tab now waits a moment and tries again.
+- **Removing an account asks what to do with its lists.** Settings > Accounts > Remove used to leave
+  every calendar, task list and address book of that account behind as a local copy, which then had to
+  be deleted one by one. Now it asks: remove them from Daynizer, keep them as local lists, or cancel.
+  Disconnecting a calendar or address book (Not linked, then Save changes) asks the same. Nothing on
+  the server changes either way.
+- **Thunderbird add-on: Export a list** (right-click a list > Export) saves an .ics file, as on the
+  desktop. Before, it failed with an error.
+- **Thunderbird add-on: Repair duplicates** in Settings works, as on the desktop.
+- **Thunderbird add-on: moving a task to another list takes its subtasks along**, as on the desktop,
+  so they stay nested in Tasks.org and other apps.
+- **Thunderbird add-on: About shows the version number.**
+- **"Enjoying Daynizer?" message, about once a week.** A small bar at the bottom, never in the first
+  30 days, that comes back a week after it is closed with the next of a few messages (leave a review,
+  our other apps, and on the desktop also donating and Daynizer for Thunderbird). It never shows next
+  to the trial or update bar. Turn it off in Settings > Notifications.
+- **Settings now shows what happened.** Test connection, Find calendars, Find address books and
+  Sync now put their answer in that account's own box, instead of one line at the very bottom of the
+  page that you had to scroll down past the whole add-account form to find. Clicking them no longer
+  looks like it did nothing. Test connection also reports a failure it used to drop silently.
+- **Settings says why a server listed no calendars or address books**, instead of quietly showing 0.
+  The reason is usually a self-signed certificate this computer hasn't been told to trust yet (tick
+  Allow self-signed certificates on the Accounts tab) or a server it can't reach from this network.
+- **Connect all.** On Calendars & Lists, and on Contacts, each account has a Connect all button at the
+  top right that marks everything there as Connected in one click. Switch the one or two you don't
+  want back to Not linked, then Save changes, so a server with a dozen lists takes one click and a
+  couple of corrections instead of a dozen.
+- **A warning while changes are saving.** Saving your connections starts a sync that can take a minute
+  on a big account, and the whole of Settings is locked until it finishes. Every tab now says so, so
+  going to Contacts mid-save no longer looks like its controls are broken, and clicking something that
+  is waiting tells you it is still working instead of ignoring you.
+- **Desktop: security update** to Electron 42.11.18 and newer copies of the libraries Daynizer uses.
+- **Desktop: lighter sync log.** sync.log no longer copies every task and event with a reminder on
+  every sync, so syncing does less disk work and the log keeps hours of history instead of minutes.
+- **Standalone server setup fixed** (`server/standalone/`, for running Radicale on a Raspberry Pi, NAS
+  or other always-on box): one container with Radicale's own https and a 10-year certificate, a real
+  settings file, logins required, each user sees only their own lists, and every change is a git commit.
+  Two helper scripts make the certificate and add users. Tested end to end.
+
+---
+
 Daynizer v0.9.4
 
 Changes since v0.9.3. Daynizer remains beta, pre-1.0, keep a backup of anything important.

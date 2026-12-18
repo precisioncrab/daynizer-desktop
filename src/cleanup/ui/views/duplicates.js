@@ -13,12 +13,17 @@
  * Or Delete on a card removes just that card. One merge at a time. Cards left unchecked stay as they are; if they
  * still look like duplicates, the page stays open on them for another
  * merge or "Not duplicates".
+ *
+ * Merge all: every group on one page with a checkbox each, then one click
+ * merges the checked ones. Identical cards (identicalSets) start checked;
+ * groups that only look alike start unchecked, and when checked merge the
+ * cards Review would start checked, with everything kept.
  */
 
 import { h, plural } from "../dom.js";
-import { toolbar, row, avatar, cardSummary, emptyState, matches, tag, virtualList } from "../parts.js";
+import { toolbar, row, avatar, cardSummary, emptyState, matches, tag, virtualList, selectAll } from "../parts.js";
 import { label } from "../../core/card.js";
-import { mergeOptions, mergeVCard, pairKey, groupLinks, MULTI, ADD_TYPES } from "../../core/duplicates.js";
+import { mergeOptions, mergeVCard, pairKey, groupLinks, identicalSets, MULTI, ADD_TYPES } from "../../core/duplicates.js";
 import { TYPE_NAMES, ADD_LABELS, PLACEHOLDERS, addressEditor } from "../merge-fields.js";
 
 const groupKey = (group) => group.cards.map((c) => c.id).sort().join("|");
@@ -245,6 +250,114 @@ function groupPage(ctx, group) {
   ];
 }
 
+/**
+ * Merge all's rows: each set of identical cards in a group (checked at
+ * first), and for a group with none, the cards Review would start checked
+ * (unchecked at first). Only groups with a card the search matches.
+ */
+function mergeAllItems(ctx) {
+  const items = [];
+  for (const group of visibleGroups(ctx)) {
+    const sets = identicalSets(group.cards);
+    for (const cards of sets) {
+      items.push({ key: groupKey({ cards }), cards, group, identical: true });
+    }
+    const alike = group.cards.filter((c) => firstChecked(group).has(c.id));
+    if (!sets.length && alike.length > 1) {
+      items.push({ key: groupKey({ cards: alike }), cards: alike, group, identical: false });
+    }
+  }
+  return items;
+}
+
+const isPicked = (ctx, item) => ctx.state.mergeAll.picks.get(item.key) ?? item.identical;
+
+/** The changes that merge one row: identical copies are just deleted; other cards merge as Review would with nothing changed. */
+function mergeAllChanges(item) {
+  const options = mergeOptions(item.cards);
+  const keeper = item.cards.find((c) => c.id === options.keeper);
+  const deletes = item.cards.filter((c) => c !== keeper).map((c) => ({ type: "delete", id: c.id, label: label(c) }));
+  if (item.identical) {
+    return deletes;
+  }
+  const d = defaultsFor(item.cards, options, keeper.id);
+  const name = d.name.trim() || label(keeper);
+  const vCard = mergeVCard(item.cards, keeper.id, {
+    name, given: d.given.trim(), family: d.family.trim(), multi: d.multi, single: d.single, note: d.note, edits: {}, added: {}, photoFrom: d.photoFrom,
+  });
+  return [{ type: "update", id: keeper.id, vCard, label: name }, ...deletes];
+}
+
+async function mergeAllRun(ctx, items) {
+  const removed = items.reduce((n, item) => n + item.cards.length - 1, 0);
+  const entry = await ctx.apply(`Merged ${plural(items.length, "group", "groups")} of duplicates (${plural(removed, "card", "cards")} removed)`, items.flatMap(mergeAllChanges));
+  if (entry && !mergeAllItems(ctx).length) {
+    ctx.state.mergeAll = null;
+    ctx.render();
+  }
+}
+
+function mergeAllPage(ctx) {
+  const items = mergeAllItems(ctx);
+  const picked = items.filter((item) => isPicked(ctx, item));
+  const identical = items.filter((item) => item.identical).length;
+  const pick = (item, on) => ctx.state.mergeAll.picks.set(item.key, on);
+  return [
+    h("div", { class: "toolbar" },
+      h("button", { onClick: () => {
+        ctx.state.mergeAll = null;
+        ctx.render();
+      } }, "‹ Back"),
+      h("h2", { style: { flex: "1" } }, `Merge multiple: ${plural(items.length, "group", "groups")}`),
+      h("button", {
+        title: "Saves every address book to a .zip of vCard files, which any address book, phone or server can import.",
+        disabled: Boolean(ctx.state.busy),
+        onClick: () => ctx.backupBooks(),
+      }, "Back up first…"),
+      h("button", {
+        class: "primary",
+        disabled: !picked.length || Boolean(ctx.state.busy),
+        onClick: () => mergeAllRun(ctx, picked),
+      }, ctx.state.busy ? "Merging…" : picked.length ? `Merge ${plural(picked.length, "group", "groups")}` : "Merge")),
+    h("div", { class: "toolbar-filters" },
+      selectAll("All", items.map((item) => isPicked(ctx, item)), (on) => {
+        items.forEach((item) => pick(item, on));
+        ctx.render();
+      }),
+      h("span", {}, `${identical} identical (checked), ${items.length - identical} only alike (unchecked).`)),
+    h("div", { class: "page", "data-scroll": "merge-all" },
+      h("p", { class: "hint" }, "Before merging, click Back up first… to save every address book to a file. ", "Identical cards start checked: merging keeps one card and deletes its copies, so nothing is lost. Cards that only look alike start unchecked; checked, they merge the way Review would with nothing changed (every number, email and address kept). Uncheck anything you want left as it is. Undo puts every card back."),
+      items.length
+        ? h("div", { class: "dup-list" }, items.map((item) => h("label", { class: `dup-card${isPicked(ctx, item) ? " on" : ""}` },
+          h("input", {
+            type: "checkbox",
+            checked: isPicked(ctx, item),
+            onChange: (e) => {
+              pick(item, e.target.checked);
+              ctx.render();
+            },
+          }),
+          h("div", { class: "avatars" }, item.cards.slice(0, 3).map((c) => avatar(c))),
+          h("div", { class: "title-col" },
+            h("div", { class: "title" }, [...new Set(item.cards.map(label))].join(", "), h("span", { class: "from" }, `  ${[...new Set(item.cards.map((c) => c.bookName))].join(" and ")}`)),
+            h("div", { class: "meta" },
+              plural(item.cards.length, "card", "cards"), ", ",
+              item.identical ? "identical" : item.group.reasons.join(", "),
+              item.cards.length < item.group.cards.length ? ` (${plural(item.group.cards.length - item.cards.length, "other card", "other cards")} in this group left for Review)` : "")),
+          item.identical ? tag("identical", "plain") : peopleCount(item.group) > 1 ? tag("may be more than one person", "warn") : null,
+          h("button", {
+            class: "small",
+            title: "Open this group to pick what's kept",
+            onClick: (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openGroup(ctx, item.group);
+            },
+          }, "Review"))))
+        : emptyState("No duplicates left.", "")),
+  ];
+}
+
 /** Step 3: what the merged card has, every field editable or pickable. */
 function mergeDetails(ctx, ed, cards, section) {
   const byId = new Map(cards.map((c) => [c.id, c]));
@@ -381,10 +494,23 @@ export default {
     if (open) {
       return groupPage(ctx, open);
     }
+    if (ctx.state.mergeAll) {
+      return mergeAllPage(ctx);
+    }
     const groups = visibleGroups(ctx);
     const across = Boolean(ctx.state.settings.duplicatesAcrossBooks);
     return [
-      toolbar(ctx, { title: "Potential duplicates" }),
+      toolbar(ctx, {
+        title: "Potential duplicates",
+        primary: groups.length ? {
+          label: "Merge multiple…",
+          onClick: () => {
+            ctx.state.mergeAll = { picks: new Map() };
+            ctx.state.selected = null;
+            ctx.render();
+          },
+        } : null,
+      }),
       h("div", { class: "toolbar-filters" },
         h("label", { title: "Off: the same person in two address books (a synced book and a local one, say) isn't a duplicate." },
           h("input", { type: "checkbox", checked: across, onChange: (e) => ctx.saveSettings({ duplicatesAcrossBooks: e.target.checked }) }),
@@ -421,6 +547,18 @@ export default {
         h("p", {}, "Delete on a card removes just that card, for a copy you don't want at all."),
         h("p", {}, "Not duplicates: none of these cards are the same person, so they won't be shown together again."),
         h("p", {}, "Undo (the message after merging, Edit > Undo, or Changes) puts every card back."),
+      ];
+    }
+    if (ctx.state.mergeAll) {
+      return [
+        h("h3", {}, "Merge multiple"),
+        h("ol", {},
+          h("li", {}, "Identical cards start checked. Merging them keeps one and deletes the copies."),
+          h("li", {}, "Cards that only look alike start unchecked. Check one to merge it with everything kept, or click Review to pick what's kept."),
+          h("li", {}, "Uncheck anything you want left as it is, then click Merge.")),
+        h("p", {}, "Deleted copies go from the server too, for an address book that syncs."),
+        h("p", {}, "Back up first… saves every address book to a .zip of vCard files you can import anywhere. Worth doing before a big merge."),
+        h("p", {}, "Undo (the message after merging, Edit > Undo, or Changes) puts every card back in one step."),
       ];
     }
     const group = ctx.derived.duplicates.find((g) => groupKey(g) === ctx.state.selected);

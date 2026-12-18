@@ -444,3 +444,30 @@ export function parseVEvent(ics: string): ParsedVEvent | null {
     return null;
   }
 }
+
+/** The items of a multi-item .ics (a backup or an exported list), each as its
+ *  own VCALENDAR with the file's time zones: every VTODO alone, and the VEVENTs
+ *  grouped by UID (a recurring event's master plus its changed occurrences). */
+export function splitIcs(ics: string): { kind: "vtodo" | "vevent"; ics: string }[] {
+  const root = new ICAL.Component(ICAL.parse(ics));
+  const zones = root.getAllSubcomponents("vtimezone");
+  const wrap = (comps: ICAL.Component[]) => {
+    const cal = new ICAL.Component(["vcalendar", [], []]);
+    cal.updatePropertyWithValue("version", "2.0");
+    cal.updatePropertyWithValue("prodid", "-//Daynizer//Restore//EN");
+    for (const z of zones) cal.addSubcomponent(new ICAL.Component(z.toJSON()));
+    for (const c of comps) cal.addSubcomponent(new ICAL.Component(c.toJSON()));
+    return cal.toString();
+  };
+  const out: { kind: "vtodo" | "vevent"; ics: string }[] = [];
+  for (const t of root.getAllSubcomponents("vtodo")) out.push({ kind: "vtodo", ics: wrap([t]) });
+  const events = new Map<string, ICAL.Component[]>();
+  let n = 0;
+  for (const e of root.getAllSubcomponents("vevent")) {
+    const uid = (e.getFirstPropertyValue("uid") as string) || `no-uid-${n++}`;
+    if (!events.has(uid)) events.set(uid, []);
+    events.get(uid)!.push(e);
+  }
+  for (const group of events.values()) out.push({ kind: "vevent", ics: wrap(group) });
+  return out;
+}

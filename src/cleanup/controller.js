@@ -33,6 +33,7 @@ import { phoneFixes, proposeName } from "./core/fixes.js";
 import { prefixFixes, DEFAULT_GATEWAY } from "./core/chat.js";
 import { countryById } from "./core/phone.js";
 import { applyChanges, undoEntry, addEntry, entryChanged } from "./core/history.js";
+import { booksBackupFiles, downloadZip, todayStamp } from "./lib/backup.js";
 import { partnersOf, pruneLinks, followEdit } from "./core/copies.js";
 import { comparable } from "./core/vcard.js";
 import duplicates from "./ui/views/duplicates.js";
@@ -71,6 +72,7 @@ const noOmemo = {
  * @param {() => void} options.onUpdate - counts, busy or the history changed (redraw the sidebar)
  * @param {() => boolean} [options.hideChatList] - the Chat page's Chat list tab is hidden (View > Contacts Sidebar…)
  * @param {() => string[]} [options.scopeBooks] - the address books selected in the sidebar; the clean-up tools work on these (all when empty)
+ * @param {(files: {name: string, text: string}[], fileName: string) => Promise<boolean>} [options.saveZip] - saves a backup .zip (Daynizer's desktop app: a save dialog); true when saved. Without it, a download.
  */
 export function createCleanup(options) {
   const state = {
@@ -148,6 +150,7 @@ export function createCleanup(options) {
     leaveCopies,
     renameList,
     writeTo,
+    backupBooks,
     askName: (o) => askName(o),
     confirm: (o) => confirmDialog(o),
     toast: (text, o) => toast(text, o),
@@ -313,6 +316,29 @@ export function createCleanup(options) {
     }
     for (const [id, address] of generated.removed ?? []) {
       (direction > 0 ? drop : add)(id, address);
+    }
+  }
+
+  /**
+   * Saves every address book these pages read (Thunderbird's too, in the
+   * add-on) to a .zip of .vcf files, one per book. True when it was saved.
+   */
+  async function backupBooks() {
+    const { files, books, contacts } = booksBackupFiles(state.books);
+    if (!files.length) {
+      toast("There are no contacts to back up.");
+      return false;
+    }
+    const fileName = `Contacts backup ${todayStamp()}.zip`;
+    try {
+      const saved = options.saveZip ? await options.saveZip(files, fileName) : (downloadZip(files, fileName), true);
+      if (saved) {
+        toast(`Backed up ${plural(contacts, "contact", "contacts")} from ${plural(books, "address book", "address books")} to ${fileName}.`);
+      }
+      return saved;
+    } catch (e) {
+      toast(`The backup was not saved: ${e?.message ?? e}`, { error: true });
+      return false;
     }
   }
 
@@ -662,6 +688,12 @@ export function createCleanup(options) {
 
   return {
     ctx,
+    /** The backup files of every address book read here ({ files, books, contacts }), for Daynizer's Back up everything. */
+    async backupFiles(folder = "") {
+      ready ??= start();
+      await ready;
+      return booksBackupFiles(state.books, folder);
+    },
     /** Reads the contacts; call once. */
     start() {
       ready ??= start();

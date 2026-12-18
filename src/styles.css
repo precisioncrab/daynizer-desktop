@@ -627,6 +627,21 @@ input, textarea, select { user-select: text; }
 
 .sidebar-hidden-note { padding: 2px 14px 6px 31px; font-size: 11px; color: var(--text-faint); cursor: pointer; }
 .sidebar-hidden-note:hover { color: var(--text-muted); text-decoration: underline; }
+/* A list whose calendar was deleted on the server: now local here, marked
+   until the user keeps it, syncs it again or deletes it (right-click). */
+.sidebar-item.list-server-gone { box-shadow: inset 3px 0 0 var(--warn); }
+.sidebar-item.list-server-gone > span:nth-of-type(2) { color: var(--warn); }
+.list-gone-tag {
+  flex-shrink: 0;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--warn);
+  white-space: nowrap;
+}
 
 /* ---------- Context menu ---------- */
 .context-menu {
@@ -715,6 +730,12 @@ input, textarea, select { user-select: text; }
   justify-content: flex-end;
   gap: 10px;
 }
+/* Keep or remove the lists and books that stop syncing (Remove account, or
+   Save changes that disconnects something). */
+.drop-choice { flex: 1; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--danger-border); border-radius: 8px; font-size: 12px; color: var(--text); }
+.drop-choice-buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; flex-wrap: wrap; }
+.drop-choice button.danger { color: var(--danger-text); border-color: var(--danger-border); }
+.drop-choice button.danger:hover { background: var(--danger-bg); }
 /* Paned Settings: left nav + scrollable content pane. */
 .settings-modal-paned { width: 760px; max-width: 92vw; padding: 0; display: flex; overflow: hidden; }
 .settings-nav {
@@ -731,6 +752,16 @@ input, textarea, select { user-select: text; }
 .settings-nav-about { margin-top: auto; font-size: 11px; color: var(--text-meta); padding: 12px 8px 0; line-height: 1.5; }
 .settings-pane { flex: 1; min-width: 0; overflow-y: auto; max-height: 80vh; padding: 20px 22px; }
 .settings-pane h2 { margin-top: 0; }
+
+/* Settings: the strip under the pane heading. Carries the "saving, this can
+   take a minute" warning (shown on every tab while Save changes runs), the
+   "still working" nudge when a disabled control is clicked, and the result of
+   the last save. */
+.settings-notice {
+  margin: 0 0 14px; padding: 9px 11px; border-radius: 6px; font-size: 12px; line-height: 1.45;
+  border: 1px solid var(--border-strong); background: var(--bg-card); color: var(--text);
+}
+.settings-notice.working { border-color: var(--warn); }
 
 .settings-tools { display: flex; flex-wrap: wrap; gap: 8px; }
 .settings-tools button { padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: 12px; border: 1px solid var(--border-strong); background: var(--bg-button); color: var(--text); }

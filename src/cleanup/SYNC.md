@@ -5,7 +5,7 @@ same author), copied at its commit `f30926c` (test build 0.1.21) on 2026-10-24. 
 copied to the other.
 
 **Copied unchanged:** `core/*.js`, `ui/dom.js`, `ui/parts.js`, `ui/merge-fields.js`, `ui/omemo-state.js`,
-`ui/views/duplicates.js`, `lib/omemo.js`. Contacts Cleanup's tests (`npm test` there) cover `core/`.
+`ui/views/duplicates.js`, `lib/omemo.js`, `lib/zip.js`, `lib/backup.js`, `lib/unzip.js` (2026-12-16: the backup .zip and reading it back for File > Restore from backup; each tab has its own `backupBooks`, Daynizer's in `controller.js` with the desktop save dialog through `options.saveZip`). Contacts Cleanup's tests (`npm test` there) cover `core/`.
 
 **Copied with Daynizer changes** (search for "Daynizer" in them):
 - `ui/contact-panel.js`: neutral wording; the OMEMO hint only in the add-on, its "get OMEMO" link only

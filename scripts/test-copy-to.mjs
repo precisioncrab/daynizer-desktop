@@ -128,6 +128,13 @@ try {
   const tBook = db.addressBooksAll().find((b) => b.id === o3.linkedId);
   check(tBook && tBook.carddav_account_id === tAcc.id && tBook.carddav_addressbook_url === `${dst.url}dst/contacts/` && tBook.name === "My Contacts", "the copy is a new Daynizer address book on the target account");
 
+  // A new address book with the name typed in Copy to... (folder from that name).
+  const oN = await C.copyOne("addressbook", book.id, tAcc.id, null, () => {}, "Copy test");
+  const nBook = db.addressBooksAll().find((b) => b.id === oN.linkedId);
+  check(!oN.error && oN.report.complete && oN.report.createdTarget && nBook?.name === "Copy test" && /\/dst\/copy-test\/$/.test(nBook.carddav_addressbook_url), `a named copy gets that name and folder (${nBook?.name}, ${nBook?.carddav_addressbook_url})`);
+  const prop = await req(dst, "dst", "PROPFIND", "dst/copy-test/", '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:propfind>', { Depth: "0", "Content-Type": "application/xml" });
+  check(/<[^>]*displayname>Copy test</.test(prop.text), "the server shows the new name");
+
   // ---- Copy everything to...: reuses the folders made above, makes the rest ----
   const all = await C.copyAllPlan(sAcc.id, tAcc.id);
   const byName = Object.fromEntries(all.map((i) => [i.name, i]));
@@ -147,7 +154,7 @@ try {
   const outs2 = await C.copyAll(sAcc.id, tAcc.id, all.map(({ kind, url, name }) => ({ kind, url, name })), () => {});
   check(outs2.every((o) => !o.error && o.report.copied === 0 && !o.report.createdTarget && o.report.complete), "second copy-all copies nothing and makes no new folders");
   const tCols = (await req(dst, "dst", "PROPFIND", "dst/", '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>', { Depth: "1" })).text;
-  check((tCols.match(/<response>/g) || []).length === 4, "target holds exactly 3 collections (plus its home)");
+  check((tCols.match(/<response>/g) || []).length === 5, "target holds exactly 4 collections (plus its home): the 3 copies and the named \"Copy test\"");
 
   // ---- errors: a local list, and a wrong password ----
   const local = db.listCreate("Local only");

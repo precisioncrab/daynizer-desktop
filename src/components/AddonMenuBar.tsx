@@ -23,6 +23,8 @@ interface Menu {
 interface Props {
   onNewTask: () => void;
   onNewList: () => void;
+  onBackup: () => void;
+  onRestore: () => void;
   onUndo: () => void;
   onSettings: () => void;
   onSearch: () => void;
@@ -77,7 +79,9 @@ export default function AddonMenuBar(props: Props) {
       title: "File",
       items: [
         { label: "New Task", hint: "Ctrl+N", onClick: props.onNewTask },
-        { label: "New List", hint: "Ctrl+Shift+N", onClick: props.onNewList }
+        { label: "New List", hint: "Ctrl+Shift+N", onClick: props.onNewList },
+        { label: "Back up everything…", onClick: props.onBackup },
+        { label: "Restore from backup…", onClick: props.onRestore }
       ]
     },
     {

@@ -19,7 +19,8 @@ import {
   contactGroupUpsert,
   contactGroupsPruneMissing,
   accountExists,
-  getDb
+  getDb,
+  hrefInCollection
 } from "./db.js";
 import { parseVCard, parseGroupCard, contactToVCard, displayName, ParsedContact } from "./vcard.js";
 // Reuse the CalDAV account plumbing: same server credentials + logging.
@@ -360,9 +361,10 @@ function yieldTick(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-export async function syncAccountContacts(account: CaldavAccount): Promise<ContactSyncResult[]> {
+/** `onlyBookId`: just that address book (Copy to...). */
+export async function syncAccountContacts(account: CaldavAccount, onlyBookId?: string): Promise<ContactSyncResult[]> {
   const client = await clientFor(account);
-  const books = addressBooksAll().filter((b) => b.carddav_account_id === account.id && b.carddav_addressbook_url);
+  const books = addressBooksAll().filter((b) => b.carddav_account_id === account.id && b.carddav_addressbook_url && (!onlyBookId || b.id === onlyBookId));
   const results: ContactSyncResult[] = [];
   for (const book of books) results.push(await syncAddressBook(client, book));
   return results;
@@ -480,6 +482,7 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
         const href = `${url}${filename}`;
         try {
           const resp = await client.createVCard({ addressBook: { url } as any, vCardString: vcf, filename });
+          assertStored(resp);
           const etag = resp.headers?.get?.("etag") || null;
           contactUpdate(local.id, { carddav_uid: uid, carddav_href: href, carddav_etag: etag, raw_vcard: vcf } as Partial<Contact>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, name: local.fn });
@@ -502,6 +505,7 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
           const href = `${url}${filename}`;
           try {
             const resp = await client.createVCard({ addressBook: { url } as any, vCardString: vcf, filename });
+            assertStored(resp);
             const etag = resp.headers?.get?.("etag") || null;
             contactUpdate(local.id, { carddav_href: href, carddav_etag: etag, raw_vcard: vcf } as Partial<Contact>);
             if (!etag) needEtagRefresh.push({ id: local.id, href, name: local.fn });
@@ -522,6 +526,7 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
         const href = local.carddav_href || remote?.url || "";
         try {
           const resp = await client.updateVCard({ vCard: { url: href, data: vcf, etag: local.carddav_etag || "" } });
+          assertStored(resp);
           const etag = resp.headers?.get?.("etag") || null;
           contactUpdate(local.id, { carddav_etag: etag || local.carddav_etag, raw_vcard: vcf } as Partial<Contact>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, name: local.fn });
@@ -553,6 +558,19 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
       .prepare(`SELECT * FROM contacts WHERE address_book_id = ? AND deleted = 1 AND carddav_uid IS NOT NULL`)
       .all(book.id) as unknown as Contact[];
     for (const c of deletedWithRemote) {
+      // Another row here still uses this server item: drop only this row.
+      if (sharesServerItem(db, "contacts", c.id, book.id, c.carddav_uid, c.carddav_href)) {
+        syncLog(`contact delete for "${c.fn}" kept on the server: another copy here still uses it`);
+        contactDelete(c.id, true);
+        continue;
+      }
+      // A delete for an item outside this address book (left from before the book was
+      // linked here) is never sent: drop only this row (Fable review 2026-12-16, finding 2).
+      if (!hrefInCollection(c.carddav_href, url)) {
+        syncLog(`contact delete for "${c.fn}" not sent: its server copy is not in this address book`);
+        contactDelete(c.id, true);
+        continue;
+      }
       // Same guard as tasks/events: only hard-delete locally once the server
       // copy is gone (2xx or 404/410). Before, a failed delete dropped the
       // tombstone anyway and the next pull brought the contact back.
@@ -653,7 +671,7 @@ export interface ImportSummary {
  *  added to every matched/created contact's CATEGORIES (that's the workaround
  *  for Synology labels that don't travel over CardDAV). Matched updates mark the
  *  contact dirty, so the label rides up to the server on the next sync. */
-export function importVCards(text: string, opts: { label: string; bookId: string; createNew: boolean }): ImportSummary {
+export function importVCards(text: string, opts: { label: string; bookId: string; createNew: boolean; matchExisting?: boolean }): ImportSummary {
   const summary: ImportSummary = { total: 0, labeled: 0, matched: 0, created: 0, skipped: 0 };
   const label = (opts.label || "").trim();
 
@@ -679,7 +697,8 @@ export function importVCards(text: string, opts: { label: string; bookId: string
     const p = parseVCard(block);
     if (!p) continue;
     summary.total++;
-    const match = findMatch(p);
+    // A restore (matchExisting false) brings every card back into its new book.
+    const match = opts.matchExisting === false ? undefined : findMatch(p);
     if (match) {
       summary.matched++;
       const next = addCategories(match.categories, label, p.categories);
@@ -701,4 +720,33 @@ export function importVCards(text: string, opts: { label: string; bookId: string
     }
   }
   return summary;
+}
+
+/** Whether another live row points at the same server item as row `id`: the
+ *  same UID in this address book or list, or the same href anywhere. Then the server item must
+ *  NOT be deleted: the other row still uses it, and losing it there too is how
+ *  Merge all deleted 289 contacts on 2026-12-16 (an older sync bug had left two
+ *  local rows for each card; deleting "the copy" deleted the only server card,
+ *  and the next sync pruned the row that was kept). */
+function sharesServerItem(db: any, table: "contacts" | "tasks" | "events", id: string, parentId: string, uid: string | null | undefined, href: string | null | undefined): boolean {
+  const p = table === "contacts" ? "carddav" : "caldav";
+  const parentCol = table === "contacts" ? "address_book_id" : "list_id";
+  const row = db
+    // The same UID in this book or list, or the same server address anywhere
+    // (one server collection connected as two books or lists).
+    .prepare(`SELECT 1 AS x FROM ${table} WHERE deleted = 0 AND id <> ? AND ((${parentCol} = ? AND ${p}_uid IS NOT NULL AND ${p}_uid = ?) OR (${p}_href IS NOT NULL AND ${p}_href = ?)) LIMIT 1`)
+    .get(id, parentId, uid ?? "", href ?? "");
+  return !!row;
+}
+
+/** Throws when the server refused an upload. tsdav's create and update calls
+ *  return the HTTP response and do not throw on an error status, so a refused
+ *  upload (403 read-only, 409/412 conflict, 413 too large, 5xx) used to be
+ *  recorded as sent: the row was marked clean, and the next sync's prune
+ *  deleted it here too. Now the caller's catch reports it and the row stays
+ *  waiting for the next sync (Fable review 2026-12-16, finding 1). */
+function assertStored(res: any): void {
+  if (res && typeof res.ok === "boolean" && !res.ok) {
+    throw new Error(`the server refused it: HTTP ${res.status ?? "?"}${res.statusText ? ` ${res.statusText}` : ""}`);
+  }
 }

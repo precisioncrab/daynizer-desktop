@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Daynizer standalone server — phone pairing</title>
+<title>Daynizer standalone server: phone pairing</title>
 <style>
   :root { color-scheme: light dark; }
   body {
@@ -65,12 +65,12 @@
 </style>
 </head>
 <body>
-  <h1>Phone pairing — standalone Radicale</h1>
+  <h1>Phone pairing: standalone Radicale</h1>
   <p class="sub">Fill in what you just set up, get a QR code for DAVx5 (Android). This page runs
-  entirely in your browser — nothing typed here is sent anywhere, it only builds a link locally.</p>
+  entirely in your browser. Nothing typed here is sent anywhere, it only builds a link locally.</p>
 
   <div class="card">
-    <label for="host">Address (host:port), no scheme — e.g. <code>192.168.1.20:5232</code></label>
+    <label for="host">Address (host:port), no scheme, e.g. <code>192.168.1.20:5232</code></label>
     <input id="host" placeholder="192.168.1.20:5232" autocomplete="off">
 
     <label for="user">Username</label>
@@ -81,13 +81,13 @@
 
     <div class="row">
       <input type="checkbox" id="tls" checked style="width: auto;">
-      <label for="tls" style="margin: 0; font-weight: 400;">Server uses HTTPS (the Caddy-fronted setup — leave this checked unless you deliberately skipped it)</label>
+      <label for="tls" style="margin: 0; font-weight: 400;">Server uses HTTPS (the standard setup; leave this checked unless you turned https off)</label>
     </div>
 
     <div class="qr-wrap">
       <div id="qr"><div class="placeholder">QR appears here once host, username and password are filled in.</div></div>
       <div style="flex: 1; min-width: 200px;">
-        <div class="mono" id="link">—</div>
+        <div class="mono" id="link">-</div>
         <div class="row">
           <button id="copyBtn" disabled>Copy pairing link</button>
         </div>
@@ -96,17 +96,17 @@
   </div>
 
   <div class="warn">
-    ⚠️ <strong>The link and QR code both carry the password in plain text</strong> — this isn't a
+    ⚠️ <strong>The link and QR code both carry the password in plain text</strong>. This isn't a
     reference to the password, it <em>is</em> the password, readable by anyone who sees the image or
     the text. Scan it straight into DAVx5 and then close this page; don't screenshot the QR, and don't
     paste the copied link into chat, email, or a notes app (those commonly sync to the cloud or get
     logged, which can carry the password well outside your LAN without anyone specifically trying to
     leak it). If you're ever unsure who's seen one, change that user's password
-    (<code>server/standalone/README.md</code> has the steps) — old links stop working once the
+    (<code>server/standalone/README.md</code> has the steps); old links stop working once the
     password changes.
   </div>
   <div class="offline-note">
-    No network calls happen on this page — everything (including the QR image) is generated locally by
+    No network calls happen on this page: everything (including the QR image) is generated locally by
     the bundled <code>vendor/qrcode.min.js</code>. Safe to open with no internet connection.
   </div>
 
@@ -133,7 +133,7 @@
       const link = buildLink();
       if (!link) {
         qrEl.innerHTML = '<div class="placeholder">QR appears here once host, username and password are filled in.</div>';
-        linkEl.textContent = "—";
+        linkEl.textContent = "-";
         copyBtn.disabled = true;
         return;
       }
@@ -161,7 +161,7 @@
         const sel = window.getSelection();
         sel.removeAllRanges();
         sel.addRange(range);
-        copyBtn.textContent = "Selected — press Ctrl/Cmd+C";
+        copyBtn.textContent = "Selected, press Ctrl/Cmd+C";
       });
     });
   </script>

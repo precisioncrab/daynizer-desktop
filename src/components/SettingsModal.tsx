@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { CaldavAccountPublic, DiscoveredCalendar, DiscoveredAddressBook, AddressBook, TaskList, ServerStatus, ServerInfo, Entitlement } from "../types";
 import { PRO_STORE_URL, openStore } from "./ProWall";
+import { NUDGE_OFF_KEY, NUDGE_OFF_EVENT } from "./NudgeBanner";
 import { dateTimeLabel } from "../dates";
 import { thunderbirdBooksAvailable, thunderbirdBooksShown, setThunderbirdBooksShown } from "../thunderbirdBooks";
 import { HTTPS_ONLY_MESSAGE, isHttpsUrl } from "../httpsOnly";
@@ -130,6 +131,25 @@ export default function SettingsModal({
   const [password, setPassword] = useState("");
   const [pairingInput, setPairingInput] = useState("");
   const [testMsg, setTestMsg] = useState<string | null>(null);
+  // Per-account message shown INSIDE the account card: the Test connection
+  // result, a discovery failure, a Sync now summary. testMsg renders once, at
+  // the very bottom of the pane below the whole add-account form, so a result
+  // from a button at the top of the pane was off screen and the click looked
+  // like it had done nothing at all.
+  const [cardMsg, setCardMsg] = useState<Record<string, string>>({});
+  // Why a server's calendars / address books came back empty. The auto-list
+  // effect used to swallow this and leave the card claiming a bare 0.
+  const [calErr, setCalErr] = useState<Record<string, string>>({});
+  const [bookErr, setBookErr] = useState<Record<string, string>>({});
+  // Save changes is running. The link/unlink calls are quick but the sync that
+  // follows them can take minutes, and every control in Settings (on every
+  // tab, including Contacts) is disabled until it ends.
+  const [processing, setProcessing] = useState(false);
+  // Someone clicked a control that is disabled because something else is still
+  // running. Transient, cleared when the work ends or after a few seconds.
+  const [busyNote, setBusyNote] = useState(false);
+  const [saveNote, setSaveNote] = useState<string | null>(null);
+  const setCard = (id: string, msg: string) => setCardMsg((prev) => ({ ...prev, [id]: msg }));
   const [calendarsByAccount, setCalendarsByAccount] = useState<Record<string, DiscoveredCalendar[]>>({});
   const [carddavUrlByAccount, setCarddavUrlByAccount] = useState<Record<string, string>>({});
   const [addressBooksByAccount, setAddressBooksByAccount] = useState<Record<string, DiscoveredAddressBook[]>>({});
@@ -139,6 +159,13 @@ export default function SettingsModal({
   // takes effect until the single "Save changes" button is clicked.
   const [pendingByCal, setPendingByCal] = useState<Record<string, string>>({});
   const [pendingByBook, setPendingByBook] = useState<Record<string, string>>({});
+  // What happens to the lists and address books that stop syncing (Arlis
+  // 2026-12-09: removing the Synology account left every calendar behind as a
+  // local list, and he had to delete them one by one). removeAsk = the account
+  // whose Remove is waiting on the choice; dropAsk = Save changes is waiting on
+  // it because it would disconnect something.
+  const [removeAsk, setRemoveAsk] = useState<string | null>(null);
+  const [dropAsk, setDropAsk] = useState(false);
   const [version, setVersion] = useState<string>("");
   const [update, setUpdate] = useState<{ state: string; detail?: any } | null>(null);
   const [prefs, setPrefs] = useState<Record<string, string>>({});
@@ -362,18 +389,39 @@ export default function SettingsModal({
       for (const acc of accounts) {
         try {
           const cals = await window.api.accounts.discoverCalendars(acc.id);
-          if (!cancelled) setCalendarsByAccount((p) => ({ ...p, [acc.id]: cals }));
-        } catch { /* server unreachable / not configured -- ignore */ }
+          if (!cancelled) {
+            setCalendarsByAccount((p) => ({ ...p, [acc.id]: cals }));
+            setCalErr((p) => ({ ...p, [acc.id]: "" }));
+          }
+        } catch (err: any) {
+          // Keep the reason instead of showing a silent 0. It is nearly always
+          // an untrusted self-signed certificate or an unreachable LAN host,
+          // and both are fixable once you can see which one it is.
+          if (!cancelled) setCalErr((p) => ({ ...p, [acc.id]: cleanErr(err) }));
+        }
         if (acc.carddav_url) {
           try {
             const found = (await window.api.addressbooks?.discover(acc.id)) ?? [];
-            if (!cancelled) setAddressBooksByAccount((p) => ({ ...p, [acc.id]: found }));
-          } catch { /* ignore */ }
+            if (!cancelled) {
+              setAddressBooksByAccount((p) => ({ ...p, [acc.id]: found }));
+              setBookErr((p) => ({ ...p, [acc.id]: "" }));
+            }
+          } catch (err: any) {
+            if (!cancelled) setBookErr((p) => ({ ...p, [acc.id]: cleanErr(err) }));
+          }
         }
       }
     })();
     return () => { cancelled = true; };
   }, [accountIds]);
+
+  // The "still working" note is only true while something is running.
+  useEffect(() => {
+    if (!busyNote) return;
+    if (!busy) { setBusyNote(false); return; }
+    const t = setTimeout(() => setBusyNote(false), 6000);
+    return () => clearTimeout(t);
+  }, [busyNote, busy]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -492,16 +540,22 @@ export default function SettingsModal({
 
   async function discover(accountId: string) {
     setBusy(true);
+    setCard(accountId, "Looking for calendars\u2026");
     try {
       const account = accounts.find((a) => a.id === accountId);
       if (account && !(await window.api.accounts.ensureHostPermission(account.server_url))) {
-        setTestMsg("Permission to contact that server was denied.");
+        setCard(accountId, "Permission to contact that server was denied.");
         return;
       }
       const cals = await window.api.accounts.discoverCalendars(accountId);
       setCalendarsByAccount((prev) => ({ ...prev, [accountId]: cals }));
+      setCalErr((prev) => ({ ...prev, [accountId]: "" }));
+      setCard(accountId, cals.length
+        ? `Found ${cals.length} calendar(s). Connect them on the Calendars & Lists tab.`
+        : "That server answered, but it has no calendars for this user.");
     } catch (err: any) {
-      setTestMsg(err?.message || String(err));
+      setCalErr((prev) => ({ ...prev, [accountId]: cleanErr(err) }));
+      setCard(accountId, cleanErr(err));
     } finally {
       setBusy(false);
     }
@@ -509,11 +563,11 @@ export default function SettingsModal({
 
   async function discoverBooks(accountId: string) {
     setBusy(true);
-    setTestMsg(null);
+    setCard(accountId, "Looking for address books\u2026");
     try {
       const url = carddavUrlByAccount[accountId] ?? (accounts.find((a) => a.id === accountId)?.carddav_url || "");
       if (__ADDON__ && !isHttpsUrl(url)) {
-        setTestMsg(HTTPS_ONLY_MESSAGE);
+        setCard(accountId, HTTPS_ONLY_MESSAGE);
         return;
       }
       // Persist the CardDAV URL first -- discovery reads it off the account.
@@ -521,9 +575,13 @@ export default function SettingsModal({
       await refresh();
       const books = (await window.api.addressbooks?.discover(accountId)) ?? [];
       setAddressBooksByAccount((prev) => ({ ...prev, [accountId]: books }));
-      if (books.length === 0) setTestMsg("No address books found at that CardDAV URL.");
+      setBookErr((prev) => ({ ...prev, [accountId]: "" }));
+      setCard(accountId, books.length
+        ? `Found ${books.length} address book(s).`
+        : "No address books found at that CardDAV URL.");
     } catch (err: any) {
-      setTestMsg(err?.message || String(err));
+      setBookErr((prev) => ({ ...prev, [accountId]: cleanErr(err) }));
+      setCard(accountId, cleanErr(err));
     } finally {
       setBusy(false);
     }
@@ -548,13 +606,18 @@ export default function SettingsModal({
 
   async function test(account: CaldavAccountPublic) {
     setBusy(true);
+    setCard(account.id, "Testing\u2026");
     try {
       if (!(await window.api.accounts.ensureHostPermission(account.server_url))) {
-        setTestMsg("Permission to contact that server was denied.");
+        setCard(account.id, "Permission to contact that server was denied.");
         return;
       }
       const res = await window.api.accounts.testConnection(account);
-      setTestMsg(res.message);
+      setCard(account.id, res.message);
+    } catch (err: any) {
+      // There was no catch here, so anything that threw (rather than returning
+      // a message) left the button looking dead.
+      setCard(account.id, cleanErr(err));
     } finally {
       setBusy(false);
     }
@@ -564,11 +627,34 @@ export default function SettingsModal({
    *  links, creates+links, or unlinks as needed, then runs one sync per affected
    *  account so newly-linked lists show up right away. Nothing is written until
    *  this is called, closing the modal beforehand discards pending choices. */
-  async function saveAllChanges() {
+  /** Lists and address books that Save changes would disconnect. */
+  function pendingDisconnects() {
+    const cals = Object.entries(pendingByCal)
+      .filter(([, sel]) => sel === "")
+      .map(([url]) => lists.find((l) => sameDavUrl(l.caldav_calendar_url, url)))
+      .filter((l): l is TaskList => !!l);
+    const books = Object.entries(pendingByBook)
+      .filter(([, sel]) => sel === "")
+      .map(([url]) => addressBooks.find((ab) => sameDavUrl(ab.carddav_addressbook_url, url)))
+      .filter((b): b is AddressBook => !!b);
+    return { cals, books };
+  }
+
+  /** @param drop what to do with disconnected lists and books: keep them as
+   *  local copies marked "(local)", or remove them from Daynizer. Left out,
+   *  Save asks first when anything would be disconnected. */
+  async function saveAllChanges(drop?: "keep" | "remove") {
     const entries = Object.entries(pendingByCal);
     const bookEntries = Object.entries(pendingByBook);
     if (entries.length === 0 && bookEntries.length === 0) return;
+    if (!drop) {
+      const d = pendingDisconnects();
+      if (d.cals.length || d.books.length) { setDropAsk(true); return; }
+    }
+    setDropAsk(false);
     setBusy(true);
+    setProcessing(true);
+    setSaveNote(null);
     setTestMsg(null);
     const accountsToSync = new Set<string>();
     const errors: string[] = [];
@@ -591,11 +677,12 @@ export default function SettingsModal({
           } else if (selected === "") {
             if (linkedList) {
               // Disconnect: unlink so no future sync touches the server, then
-              // KEEP the list and its tasks but rename it "(local)" so it's
-              // clearly distinct from the synced copy. The remote calendar is
-              // untouched. (Was: delete the list entirely.)
+              // either keep the list and its tasks renamed "(local)", or remove
+              // them from Daynizer, as chosen. The remote calendar is untouched
+              // both ways (lists.delete is local only once unlinked).
               await window.api.accounts.unlinkList(linkedList.id);
-              await window.api.lists.update(linkedList.id, { name: toLocalName(linkedList.name) });
+              if (drop === "remove") await window.api.lists.delete(linkedList.id);
+              else await window.api.lists.update(linkedList.id, { name: toLocalName(linkedList.name) });
             }
           } else {
             await window.api.accounts.linkList(selected, accountId, calUrl);
@@ -622,9 +709,11 @@ export default function SettingsModal({
             accountsToSync.add(accountId);
           } else if (selected === "") {
             if (linkedBook) {
-              // Keep the book + contacts, just unlink and mark "(local)".
+              // Unlink, then keep the book + contacts marked "(local)", or
+              // remove them from Daynizer. The server's book is untouched.
               await window.api.addressbooks?.unlink(linkedBook.id);
-              await window.api.addressbooks?.update(linkedBook.id, { name: toLocalName(linkedBook.name) });
+              if (drop === "remove") await window.api.addressbooks?.delete(linkedBook.id);
+              else await window.api.addressbooks?.update(linkedBook.id, { name: toLocalName(linkedBook.name) });
             }
           }
         } catch (err: any) {
@@ -651,7 +740,8 @@ export default function SettingsModal({
     } catch (err: any) {
       errors.push(err?.message || String(err));
     }
-    setTestMsg(errors.length ? `Saved with errors: ${errors[0]}` : "Changes saved.");
+    setSaveNote(errors.length ? `Saved with errors: ${errors[0]}` : "Changes saved.");
+    setProcessing(false);
     setBusy(false);
   }
 
@@ -685,10 +775,43 @@ export default function SettingsModal({
     }
   }
 
-  async function removeAccount(id: string) {
-    await window.api.accounts.delete(id);
+  /** Lists and address books that sync with this account. */
+  const accountOwned = (id: string) => ({
+    cals: lists.filter((l) => l.caldav_account_id === id),
+    books: addressBooks.filter((b) => b.carddav_account_id === id)
+  });
+
+  /** Remove asks first when the account has lists or address books here.
+   *  @param drop keep them as local lists (unlinked, as before 2026-12-09), or
+   *  remove them and everything in them from Daynizer. Nothing on the server
+   *  changes either way. */
+  async function removeAccount(id: string, drop?: "keep" | "remove") {
+    const owned = accountOwned(id);
+    if (!drop && (owned.cals.length || owned.books.length)) { setRemoveAsk(id); return; }
+    setRemoveAsk(null);
+    setBusy(true);
+    try {
+      // Unlinks every list and book first, so the deletes below are local only.
+      await window.api.accounts.delete(id);
+      if (drop === "remove") {
+        for (const l of owned.cals) await window.api.lists.delete(l.id);
+        for (const b of owned.books) await window.api.addressbooks?.delete(b.id);
+      }
+    } catch (err: any) {
+      setTestMsg(cleanErr(err));
+    } finally {
+      setBusy(false);
+    }
     await refresh();
     onListsChanged();
+  }
+
+  /** Plain count, e.g. "3 calendars and task lists and 1 address book". */
+  function ownedText(cals: number, books: number): string {
+    const parts: string[] = [];
+    if (cals) parts.push(`${cals} calendar${cals === 1 ? "" : "s"} and task list${cals === 1 ? "" : "s"}`);
+    if (books) parts.push(`${books} address book${books === 1 ? "" : "s"}`);
+    return parts.join(" and ");
   }
 
   async function syncNow(accountId: string) {
@@ -697,21 +820,22 @@ export default function SettingsModal({
     try {
       const account = accounts.find((a) => a.id === accountId);
       if (account && !(await window.api.accounts.ensureHostPermission(account.server_url))) {
-        setTestMsg("Permission to contact that server was denied.");
+        setCard(accountId, "Permission to contact that server was denied.");
         return;
       }
+      setCard(accountId, "Syncing\u2026");
       const results = await onSyncAccount(accountId);
       await refresh();
       const pulled = results.reduce((sum, r) => sum + r.pulled, 0);
       const pushed = results.reduce((sum, r) => sum + r.pushed, 0);
       const errors = results.flatMap((r) => r.errors);
       if (!results.length) {
-        setTestMsg("No lists are linked to a calendar on this account yet.");
+        setCard(accountId, "No lists are linked to a calendar on this account yet.");
       } else {
-        setTestMsg(errors.length ? `Sync had errors: ${errors[0]}` : `Synced: ${pulled} pulled, ${pushed} pushed.`);
+        setCard(accountId, errors.length ? `Sync had errors: ${errors[0]}` : `Synced: ${pulled} pulled, ${pushed} pushed.`);
       }
     } catch (err: any) {
-      setTestMsg(err?.message || String(err));
+      setCard(accountId, cleanErr(err));
     } finally {
       setBusy(false);
     }
@@ -738,11 +862,50 @@ export default function SettingsModal({
     (calendarsByAccount[acc.id] ?? []).filter((c) => lists.some((l) => sameDavUrl(l.caldav_calendar_url, c.url))).length;
   const linkedBookCount = (acc: CaldavAccountPublic) =>
     (addressBooksByAccount[acc.id] ?? []).filter((bk) => addressBooks.some((ab) => sameDavUrl(ab.carddav_addressbook_url, bk.url))).length;
+  /** Calendars of this account that are neither connected nor already flipped
+   *  to Connected by "Connect all" -- i.e. what that button still has to do. */
+  const connectableCals = (acc: CaldavAccountPublic) =>
+    (calendarsByAccount[acc.id] ?? []).filter(
+      (c) => !lists.some((l) => sameDavUrl(l.caldav_calendar_url, c.url)) && pendingByCal[c.url] !== "__new__"
+    );
+  const connectableBooks = (acc: CaldavAccountPublic) =>
+    (addressBooksByAccount[acc.id] ?? []).filter(
+      (b) => !addressBooks.some((ab) => sameDavUrl(ab.carddav_addressbook_url, b.url)) && pendingByBook[b.url] !== "__new__"
+    );
+
+  /** "Connect all": flips every not-yet-connected calendar of this account to
+   *  Connected as a PENDING change, so you can switch the one or two you don't
+   *  want back to Not linked before saving. Nothing is written to the database
+   *  or the server until Save changes. */
+  function connectAllCalendars(acc: CaldavAccountPublic) {
+    const cals = connectableCals(acc);
+    if (cals.length === 0) return;
+    setPendingByCal((prev) => {
+      const next = { ...prev };
+      for (const cal of cals) next[cal.url] = "__new__";
+      return next;
+    });
+  }
+
+  function connectAllBooks(acc: CaldavAccountPublic) {
+    const books = connectableBooks(acc);
+    if (books.length === 0) return;
+    setPendingByBook((prev) => {
+      const next = { ...prev };
+      for (const book of books) next[book.url] = "__new__";
+      return next;
+    });
+  }
 
   /** Per-account calendar-link rows -- rendered in the Calendars & Lists pane. */
   function renderCalendarRows(acc: CaldavAccountPublic) {
     const cals = calendarsByAccount[acc.id];
-    if (!cals || cals.length === 0) return <div className="status">No calendars discovered yet. Use "Find calendars" on the Accounts tab.</div>;
+    if (!cals || cals.length === 0) {
+      // A failed listing used to look identical to "nothing on the server".
+      return calErr[acc.id]
+        ? <div className="status error">This server's calendars could not be listed: {calErr[acc.id]}</div>
+        : <div className="status">No calendars discovered yet. Use "Find calendars" on the Accounts tab.</div>;
+    }
     return cals.map((cal) => {
       const linkedList = lists.find((l) => sameDavUrl(l.caldav_calendar_url, cal.url));
       const current = linkedList?.id ?? "";
@@ -753,11 +916,18 @@ export default function SettingsModal({
       return (
         <div className="calendar-pick" key={cal.url}>
           <span>{cal.displayName}</span>
-          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          <div
+            style={{ display: "flex", gap: 6, alignItems: "center" }}
+            // A disabled <select> swallows the click without a word, so the
+            // wrapper takes it (pointerEvents: none below) and says why.
+            onPointerDownCapture={() => { if (busy) setBusyNote(true); }}
+          >
             {dirty && <span style={{ fontSize: 11, color: "var(--warn)" }}>Unsaved</span>}
             <select
               value={selected}
               disabled={busy}
+              style={busy ? { pointerEvents: "none" } : undefined}
+              title={busy ? "Another step is still running. It will be clickable again when that finishes." : undefined}
               onChange={(e) => {
                 const val = e.target.value;
                 setPendingByCal((prev) => {
@@ -801,6 +971,9 @@ export default function SettingsModal({
           />
           <button onClick={() => discoverBooks(acc.id)} disabled={busy}>Find address books</button>
         </div>
+        {bookErr[acc.id] && (
+          <div className="status error">This server's address books could not be listed: {bookErr[acc.id]}</div>
+        )}
         {addressBooksByAccount[acc.id]?.map((book) => {
           const linkedBook = addressBooks.find((ab) => sameDavUrl(ab.carddav_addressbook_url, book.url));
           const current = linkedBook?.id ?? "";
@@ -811,11 +984,16 @@ export default function SettingsModal({
           return (
             <div className="calendar-pick" key={book.url} style={{ width: "100%" }}>
               <span>{book.displayName}</span>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <div
+                style={{ display: "flex", gap: 6, alignItems: "center" }}
+                onPointerDownCapture={() => { if (busy) setBusyNote(true); }}
+              >
                 {dirty && <span style={{ fontSize: 11, color: "var(--warn)" }}>Unsaved</span>}
                 <select
                   value={selected}
                   disabled={busy}
+                  style={busy ? { pointerEvents: "none" } : undefined}
+                  title={busy ? "Another step is still running. It will be clickable again when that finishes." : undefined}
                   onChange={(e) => {
                     const val = e.target.value;
                     setPendingByBook((prev) => {
@@ -846,12 +1024,30 @@ export default function SettingsModal({
     );
   }
 
+  const dropping = dropAsk ? pendingDisconnects() : null;
   const saveBar = pendingCount > 0 ? (
     <div className="settings-save-bar">
-      <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-        {pendingCount} unsaved change{pendingCount === 1 ? "" : "s"}
-      </span>
-      <button className="primary" disabled={busy} onClick={saveAllChanges}>Save changes</button>
+      {dropping && (dropping.cals.length > 0 || dropping.books.length > 0) ? (
+        <div className="drop-choice">
+          <div>
+            {ownedText(dropping.cals.length, dropping.books.length)} will stop syncing. Keep them in Daynizer as
+            local copies marked (local), or remove them and everything in them from Daynizer?
+            Nothing on the server changes either way. Changes not yet synced are lost if you remove them.
+          </div>
+          <div className="drop-choice-buttons">
+            <button className="danger" disabled={busy} onClick={() => saveAllChanges("remove")}>Remove from Daynizer</button>
+            <button disabled={busy} onClick={() => saveAllChanges("keep")}>Keep as local</button>
+            <button disabled={busy} onClick={() => setDropAsk(false)}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+            {pendingCount} unsaved change{pendingCount === 1 ? "" : "s"}
+          </span>
+          <button className="primary" disabled={busy} onClick={() => saveAllChanges()}>Save changes</button>
+        </>
+      )}
     </div>
   ) : null;
 
@@ -890,6 +1086,18 @@ export default function SettingsModal({
         <div className="settings-pane">
           <h2>{PANES.find((p) => p.id === activePane)?.label}</h2>
 
+          {/* Shown on EVERY tab, because Save changes locks all of them: going
+              to Contacts mid-save used to look like the controls were broken. */}
+          {(processing || busyNote || saveNote) && (
+            <div className={`settings-notice${processing || busyNote ? " working" : ""}`}>
+              {processing
+                ? "Saving your changes and syncing. This can take a minute on a big account. Nothing in Settings can be changed until it finishes, on this tab or any other."
+                : busyNote
+                  ? "Still finishing the last step. Wait for it to end, then try again."
+                  : saveNote}
+            </div>
+          )}
+
           {activePane === "accounts" && (
             <>
               <p style={{ color: "var(--text-muted)", fontSize: 12 }}>
@@ -917,8 +1125,32 @@ export default function SettingsModal({
                       <button onClick={() => removeAccount(acc.id)} disabled={busy}>Remove</button>
                     </div>
                   </div>
+                  {removeAsk === acc.id && (() => {
+                    const owned = accountOwned(acc.id);
+                    return (
+                      <div className="drop-choice">
+                        <div>
+                          Remove {acc.label}? Its {ownedText(owned.cals.length, owned.books.length)} can stay in
+                          Daynizer as local lists, or be removed from Daynizer with everything in them.
+                          Nothing on the server changes either way. Changes not yet synced are lost if you remove them.
+                        </div>
+                        <div className="drop-choice-buttons">
+                          <button className="danger" disabled={busy} onClick={() => removeAccount(acc.id, "remove")}>Remove them from Daynizer</button>
+                          <button disabled={busy} onClick={() => removeAccount(acc.id, "keep")}>Keep as local lists</button>
+                          <button disabled={busy} onClick={() => setRemoveAsk(null)}>Cancel</button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <div className="status">{acc.server_url || acc.carddav_url}, {acc.username}</div>
                   <div className="status">{linkedCalCount(acc)} calendar(s), {linkedBookCount(acc)} address book(s) linked</div>
+                  {cardMsg[acc.id] && <div className="status">{cardMsg[acc.id]}</div>}
+                  {calErr[acc.id] && (
+                    <div className="status error">Calendars could not be listed: {calErr[acc.id]}</div>
+                  )}
+                  {acc.carddav_url && bookErr[acc.id] && (
+                    <div className="status error">Address books could not be listed: {bookErr[acc.id]}</div>
+                  )}
                   {proLocked && idx > 0 && (
                     <div className="status error">Paused: more than one account is a Pro feature. Its data is kept.</div>
                   )}
@@ -986,7 +1218,18 @@ export default function SettingsModal({
               {accounts.length === 0 && <div className="status">Add an account first (Accounts tab).</div>}
               {accounts.map((acc) => (
                 <div className="account-card" key={acc.id}>
-                  <div className="row"><strong>{acc.label}</strong></div>
+                  <div className="row">
+                    <strong>{acc.label}</strong>
+                    {(calendarsByAccount[acc.id]?.length ?? 0) > 1 && (
+                      <button
+                        onClick={() => connectAllCalendars(acc)}
+                        disabled={busy || connectableCals(acc).length === 0}
+                        title="Marks every calendar and task list here as Connected. Switch any you don't want back to Not linked, then Save changes."
+                      >
+                        Connect all{connectableCals(acc).length > 0 ? ` (${connectableCals(acc).length})` : ""}
+                      </button>
+                    )}
+                  </div>
                   {renderCalendarRows(acc)}
                 </div>
               ))}
@@ -1004,7 +1247,18 @@ export default function SettingsModal({
               {accounts.length === 0 && <div className="status">Add an account first (Accounts tab).</div>}
               {accounts.map((acc) => (
                 <div className="account-card" key={acc.id}>
-                  <div className="row"><strong>{acc.label}</strong></div>
+                  <div className="row">
+                    <strong>{acc.label}</strong>
+                    {(addressBooksByAccount[acc.id]?.length ?? 0) > 1 && (
+                      <button
+                        onClick={() => connectAllBooks(acc)}
+                        disabled={busy || connectableBooks(acc).length === 0}
+                        title="Marks every address book here as Connected. Switch any you don't want back to Not linked, then Save changes."
+                      >
+                        Connect all{connectableBooks(acc).length > 0 ? ` (${connectableBooks(acc).length})` : ""}
+                      </button>
+                    )}
+                  </div>
                   {renderContactBlock(acc)}
                 </div>
               ))}
@@ -1502,6 +1756,7 @@ export default function SettingsModal({
               </label>
               </>
               )}
+              <NudgeToggle />
             </div>
           </>
         )}
@@ -1509,5 +1764,26 @@ export default function SettingsModal({
         </div>
       </div>
     </div>
+  );
+}
+
+/** Settings > Notifications: the weekly "Enjoying Daynizer?" bar (NudgeBanner). */
+function NudgeToggle() {
+  const [on, setOn] = useState(() => {
+    try { return localStorage.getItem(NUDGE_OFF_KEY) !== "1"; } catch { return true; }
+  });
+  return (
+    <label className="pref-row">
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={(e) => {
+          setOn(e.target.checked);
+          try { localStorage.setItem(NUDGE_OFF_KEY, e.target.checked ? "0" : "1"); } catch { /* not remembered */ }
+          window.dispatchEvent(new Event(NUDGE_OFF_EVENT));
+        }}
+      />
+      Show an "Enjoying Daynizer?" message now and then (about once a week)
+    </label>
   );
 }

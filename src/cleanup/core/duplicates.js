@@ -136,6 +136,33 @@ export function findDuplicates(cards, dismissed = new Set(), { acrossBooks = fal
   return result.sort((a, b) => b.cards.length - a.cards.length || label(a.cards[0]).localeCompare(label(b.cards[0])));
 }
 
+/**
+ * A card as compared by identicalSets(): every line except the ones that
+ * name or stamp this one copy (UID, REV, PRODID, Apple's X-ABUID,
+ * Thunderbird's and Radicale's own X- lines), without line groups (Apple's
+ * "item1."), in any order.
+ */
+function contentKey(card) {
+  return card.vcard.props
+    .filter((p) => p.name && !["UID", "REV", "PRODID", "X-ABUID"].includes(p.name) && !/^X-(MOZILLA|THUNDERBIRD|RADICALE)/.test(p.name))
+    .map((p) => (p.group ? p.raw.slice(p.group.length + 1) : p.raw))
+    .sort()
+    .join("\n");
+}
+
+/**
+ * The sets of cards (two or more) that are identical: the same lines, only
+ * their identity told apart (contentKey). Merging such a set loses nothing.
+ */
+export function identicalSets(cards) {
+  const sets = new Map();
+  for (const card of cards) {
+    const key = contentKey(card);
+    sets.set(key, [...(sets.get(key) ?? []), card]);
+  }
+  return [...sets.values()].filter((set) => set.length > 1);
+}
+
 /** A name's words: lowercase, accents and punctuation gone, in order. */
 function words(name) {
   return String(name ?? "")

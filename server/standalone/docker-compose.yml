@@ -1,51 +1,45 @@
-# Standalone Radicale (CalDAV + CardDAV), for a dedicated always-on box —
-# Raspberry Pi, a Proxmox VM/LXC, an old laptop, a NAS with Docker, etc.
+# Standalone Radicale (CalDAV + CardDAV) for a dedicated always-on box:
+# a Raspberry Pi, a Proxmox VM or LXC, an old laptop, a NAS with Docker.
 #
-# This is for people who want a real headless server instead of running
-# Daynizer itself somewhere. See ../../README.md's "Built-in sync server"
-# section for why: Daynizer is a desktop app that bundles an optional server
-# for zero-config convenience, not a server product — if you want a
-# dedicated box, run a real server on it instead.
+# For people who want a real headless server instead of running Daynizer
+# itself somewhere. Daynizer is a desktop app that bundles an optional server
+# for zero-setup use; for a dedicated box, run a real server like this one.
 #
-# Radicale binds to 127.0.0.1 only; Caddy is the one thing reachable from
-# your LAN, and terminates TLS (self-signed, `tls internal`) so phones can
-# connect over https:// — this mirrors how Daynizer's own bundled server
-# works (self-signed cert, trust-on-first-connect), so the client setup is
-# familiar either way.
+# One container. Radicale serves https itself with the 10-year self-signed
+# certificate that make-cert.sh puts in config/ (trust it once per device).
+# Settings live in config/config and config/rights (real files: the image
+# ignores RADICALE_CONFIG_* variables when /config is mounted read-only).
+# Every change becomes a git commit in data/collections/.
 #
-# See README.md in this folder for the full setup walkthrough.
+# See README.md in this folder for the setup steps.
 
 services:
   radicale:
-    image: tomsquest/docker-radicale
-    container_name: daynizer-standalone-radicale
+    # Pinned on purpose: update by changing the tag, not automatically.
+    image: tomsquest/docker-radicale:3.9.0.0
+    container_name: daynizer-radicale
     restart: unless-stopped
     ports:
-      - "127.0.0.1:5232:5232"
+      - "5232:5232"
     volumes:
       - ./data:/data
       - ./config:/config:ro
     environment:
-      - RADICALE_CONFIG_AUTH_TYPE=htpasswd
-      - RADICALE_CONFIG_AUTH_HTPASSWD_FILENAME=/config/users
-      - RADICALE_CONFIG_AUTH_HTPASSWD_ENCRYPTION=bcrypt
-      - RADICALE_CONFIG_RIGHTS_TYPE=owner_only
-      - RADICALE_CONFIG_STORAGE_FILESYSTEM_FOLDER=/data/collections
-
-  caddy:
-    image: caddy:2-alpine
-    container_name: daynizer-standalone-caddy
-    restart: unless-stopped
-    depends_on:
-      - radicale
-    ports:
-      - "5232:443"
-    volumes:
-      - ./Caddyfile:/etc/caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    command: caddy run --config /etc/caddyfile --adapter caddyfile
-
-volumes:
-  caddy_data:
-  caddy_config:
+      # Your time zone, for log timestamps (for example America/New_York).
+      - TZ=UTC
+      # git settings for the history hook (the radicale user has no home folder).
+      - GIT_CONFIG_COUNT=3
+      - GIT_CONFIG_KEY_0=safe.directory
+      - GIT_CONFIG_VALUE_0=*
+      - GIT_CONFIG_KEY_1=user.name
+      - GIT_CONFIG_VALUE_1=Radicale
+      - GIT_CONFIG_KEY_2=user.email
+      - GIT_CONFIG_VALUE_2=radicale@localhost
+    # The image's own healthcheck uses plain http, which fails once Radicale
+    # serves https; this one checks https.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -ks -o /dev/null https://localhost:5232/ || exit 1"]
+      interval: 30s
+      retries: 3
+    security_opt:
+      - no-new-privileges:true

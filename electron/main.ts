@@ -60,6 +60,7 @@ import { taskToVTodo, eventToVEvent, bundleIcs } from "./ical.js";
 import { discoverAddressBooks, linkAddressBook, unlinkAddressBook, syncAccountContacts, connectAddressBook, importVCards, createServerAddressBook, deleteServerAddressBook, pushAddressBookName, contactsVCards, contactSaveVCard, contactCreateFromVCard } from "./carddav.js";
 import { serverManager, type ServerStatus } from "./serverManager.js";
 import { copyAll, copyAllPlan, copyOne, copyPlan } from "./copyTo.js";
+import { restoreBackup } from "./restore.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDev = !app.isPackaged;
@@ -95,18 +96,22 @@ let syncingBeforeQuit = false;
 /** Sync every account (calendars + contacts) before the app quits. Best-effort:
  *  failures are logged, never block the quit. Used by the close prompt. */
 async function syncAllForQuit(): Promise<void> {
-  for (const account of accountsAll()) {
-    try {
-      await syncAccount(account);
-      const hasBooks = addressBooksAll().some((b) => b.carddav_account_id === account.id && b.carddav_addressbook_url);
-      if (hasBooks) {
-        try { await syncAccountContacts(account); } catch (err: any) { syncLog(`quit-sync carddav FAILED "${account.label}": ${err?.message || err}`); }
+  // Through runExclusive like every other sync: a quit sync overlapping an
+  // auto-sync could prune a row the other had just uploaded (Fable review 2026-12-16).
+  return runExclusive(async () => {
+    for (const account of accountsAll()) {
+      try {
+        await syncAccount(account);
+        const hasBooks = addressBooksAll().some((b) => b.carddav_account_id === account.id && b.carddav_addressbook_url);
+        if (hasBooks) {
+          try { await syncAccountContacts(account); } catch (err: any) { syncLog(`quit-sync carddav FAILED "${account.label}": ${err?.message || err}`); }
+        }
+        accountUpdate(account.id, { last_sync_at: new Date().toISOString(), last_sync_status: "ok" } as any);
+      } catch (err: any) {
+        syncLog(`quit-sync FAILED "${account.label}": ${err?.message || err}`);
       }
-      accountUpdate(account.id, { last_sync_at: new Date().toISOString(), last_sync_status: "ok" } as any);
-    } catch (err: any) {
-      syncLog(`quit-sync FAILED "${account.label}": ${err?.message || err}`);
     }
-  }
+  });
 }
 
 const SETTING_DEFAULTS: Record<string, string> = {
@@ -707,6 +712,15 @@ function buildMenu() {
         },
         { type: "separator" },
         {
+          label: "Back up everything…",
+          click: () => mainWindow?.webContents.send("shortcut:backup")
+        },
+        {
+          label: "Restore from backup…",
+          click: () => mainWindow?.webContents.send("shortcut:restore")
+        },
+        { type: "separator" },
+        {
           label: "Export Logs…",
           click: () => { exportLogs(); }
         },
@@ -989,9 +1003,10 @@ function registerIpc() {
   ipcMain.handle("lists:delete", (_e, id: string) => listDelete(id));
   ipcMain.handle("lists:merge", (_e, sourceId: string, targetId: string) => listMergeInto(sourceId, targetId));
   ipcMain.handle("lists:rowCount", (_e, id: string) => listRowCount(id));
-  ipcMain.handle("lists:export", async (_e, listId: string) => {
-    const list = listsAll().find((l) => l.id === listId);
-    if (!list) throw new Error("List not found");
+  /** Every task (VTODO) and event (VEVENT) of a list as one VCALENDAR, the
+   *  way the sync push writes them (reminders as VALARMs, recurring events with
+   *  their exdates and overrides). Lists > Export and File > Back up everything. */
+  function listIcs(listId: string): { ics: string; count: number } {
     // Serialize every task (VTODO) and event (VEVENT) in the list the same way
     // the sync push does -- reminders as VALARMs, and recurring events with their
     // exdates/overrides -- then bundle into one VCALENDAR.
@@ -1011,8 +1026,13 @@ function registerIpc() {
       const overrides = (() => { try { return JSON.parse(ev.overrides || "[]"); } catch { return []; } })();
       items.push(eventToVEvent(ev, undefined, offsets, exdates, overrides).ics);
     }
-    const ics = bundleIcs(items);
+    return { ics: bundleIcs(items), count: items.length };
+  }
 
+  ipcMain.handle("lists:export", async (_e, listId: string) => {
+    const list = listsAll().find((l) => l.id === listId);
+    if (!list) throw new Error("List not found");
+    const { ics, count } = listIcs(listId);
     const slug = list.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "list";
     const stamp = new Date().toISOString().slice(0, 10);
     const res = await dialog.showSaveDialog(mainWindow!, {
@@ -1023,7 +1043,26 @@ function registerIpc() {
     if (res.canceled || !res.filePath) return { ok: false, canceled: true };
     fs.writeFileSync(res.filePath, ics, "utf8");
     shell.showItemInFolder(res.filePath);
-    return { ok: true, count: items.length, path: res.filePath };
+    return { ok: true, count, path: res.filePath };
+  });
+
+  // File > Back up everything: every list as .ics (the renderer adds the
+  // address books and makes the .zip), then a save dialog for the .zip.
+  // File > Restore from backup: new local address books and lists from the .zip's texts.
+  ipcMain.handle("backup:restore", (_e, input) => restoreBackup(input));
+  ipcMain.handle("backup:lists", () =>
+    listsAll().map((l) => ({ name: l.name, ...listIcs(l.id) }))
+  );
+  ipcMain.handle("files:saveZip", async (_e, fileName: string, bytes: Uint8Array) => {
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      title: "Save backup",
+      defaultPath: path.join(app.getPath("documents"), fileName),
+      filters: [{ name: "Zip archive", extensions: ["zip"] }]
+    });
+    if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+    fs.writeFileSync(res.filePath, Buffer.from(bytes));
+    shell.showItemInFolder(res.filePath);
+    return { ok: true, path: res.filePath };
   });
 
   ipcMain.handle("tasks:all", () => tasksAll());
@@ -1185,8 +1224,8 @@ function registerIpc() {
   ipcMain.handle("copy:plan", (_e, kind: "calendar" | "addressbook", sourceId: string, targetAccountId: string) =>
     copyPlan(kind, sourceId, targetAccountId)
   );
-  ipcMain.handle("copy:one", (_e, kind: "calendar" | "addressbook", sourceId: string, targetAccountId: string, targetUrl: string | null) =>
-    copyOne(kind, sourceId, targetAccountId, targetUrl, copyProgress)
+  ipcMain.handle("copy:one", (_e, kind: "calendar" | "addressbook", sourceId: string, targetAccountId: string, targetUrl: string | null, newName?: string | null) =>
+    copyOne(kind, sourceId, targetAccountId, targetUrl, copyProgress, newName ?? null)
   );
   ipcMain.handle("copy:allPlan", (_e, sourceAccountId: string, targetAccountId: string) => copyAllPlan(sourceAccountId, targetAccountId));
   ipcMain.handle("copy:all", (_e, sourceAccountId: string, targetAccountId: string, items: { kind: "calendar" | "addressbook"; url: string; name: string }[]) =>
@@ -1242,9 +1281,20 @@ function registerIpc() {
     }
     return created;
   });
-  ipcMain.handle("accounts:sync", (_e, accountId: string) => runExclusive(async () => {
+  // `only`: just one list or address book (Copy to... before and after copying).
+  ipcMain.handle("accounts:sync", (_e, accountId: string, only?: { listId?: string; bookId?: string }) => runExclusive(async () => {
     const account = accountsAll().find((a) => a.id === accountId);
     if (!account) throw new Error("Account not found");
+    if (only?.listId || only?.bookId) {
+      if (only.listId) return syncAccount(account, { onlyListId: only.listId });
+      try {
+        return (await syncAccountContacts(account, only.bookId)).map((r) => ({ listId: r.bookId, pulled: r.pulled, pushed: r.pushed, errors: r.errors }));
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        syncLog(`carddav sync FAILED for account "${account.label}": ${msg}`);
+        return [{ listId: "", pulled: 0, pushed: 0, errors: [`Contact sync failed: ${msg}`] }];
+      }
+    }
     const results = await syncAccount(account);
     // Also sync contacts, but only if this account has a linked address book --
     // avoids opening a CardDAV client (and a spurious error) on calendar-only

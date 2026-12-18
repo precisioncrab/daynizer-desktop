@@ -33,7 +33,8 @@ import {
   remindersForOwner,
   mergeRemindersFromRemote,
   accountExists,
-  listDetachForeignSyncIdentity
+  listDetachForeignSyncIdentity,
+  hrefInCollection
 } from "./db.js";
 import { taskToVTodo, parseVTodo, newUid, ParsedVTodo, eventToVEvent, parseVEvent, ParsedVEvent, EventOverride } from "./ical.js";
 
@@ -478,7 +479,8 @@ export function linkListToCalendar(listId: string, accountId: string, calendarUr
   listUpdate(listId, {
     caldav_account_id: accountId,
     caldav_calendar_url: calendarUrl,
-    caldav_ctag: null
+    caldav_ctag: null,
+    server_gone_at: null
   } as Partial<TaskList>);
 }
 
@@ -604,7 +606,9 @@ export async function deleteServerCalendar(account: CaldavAccount, calendarUrl: 
   });
   const first = Array.isArray(res) ? res[0] : (res as any);
   const status: number | undefined = first?.status;
-  const ok = !Array.isArray(res) || res.every((r) => r.ok !== false && (r.status ? r.status < 400 : true));
+  // 404/410: the calendar is already gone (deleted from another device), which
+  // is what the caller wanted.
+  const ok = !Array.isArray(res) || res.every((r) => (r.ok !== false && (r.status ? r.status < 400 : true)) || isNotFound(r.status));
   syncLog(`DELETE collection ${calendarUrl}: ${ok ? "ok" : JSON.stringify(res)}`);
   if (!ok) throw new Error(`Server rejected calendar delete${status ? ` (HTTP ${status})` : ""}`);
 }
@@ -684,10 +688,32 @@ export interface SyncResult {
   pulled: number;
   pushed: number;
   errors: string[];
+  /** The list's calendar answered 404 (set by syncList; syncAccount decides). */
+  gone?: boolean;
+  /** The list's name, when its calendar was deleted on the server and the list
+   *  became a local list here (see markListServerGone). */
+  wentLocal?: string;
+}
+
+/** A list whose calendar was deleted on the server (another device deleted it)
+ *  becomes a local list here: every task and event stays, unsynced edits
+ *  included, and the sidebar marks it until the user picks Keep as local list,
+ *  Sync to (account) or Delete. Nothing is deleted on its own. The rows keep
+ *  their old sync identity; linkListToCalendar detaches it if the list is
+ *  synced to a server again, so they upload instead of being pruned. */
+function markListServerGone(list: TaskList) {
+  listUpdate(list.id, {
+    caldav_account_id: null,
+    caldav_calendar_url: null,
+    caldav_ctag: null,
+    server_gone_at: new Date().toISOString()
+  } as Partial<TaskList>);
+  syncLog(`list "${list.name}": its calendar was deleted on the server (${list.caldav_calendar_url}); now a local list here, nothing deleted.`);
 }
 
 /** Two-way sync for every list linked to this account. */
-export async function syncAccount(account: CaldavAccount): Promise<SyncResult[]> {
+/** `onlyListId`: just that list (Copy to...). */
+export async function syncAccount(account: CaldavAccount, opts: { onlyListId?: string } = {}): Promise<SyncResult[]> {
   const client = await clientFor(account);
 
   // Best-effort: pull calendar colors from server and apply them to linked lists
@@ -696,9 +722,14 @@ export async function syncAccount(account: CaldavAccount): Promise<SyncResult[]>
   // URL string: the built-in server's port/scheme can move between runs (C4 TLS +
   // port re-homing), so an exact-string lookup would silently miss and the color
   // would never refresh.
+  // The same answer says which calendars exist: a list whose calendar answers
+  // 404 is only made local when this succeeded and doesn't name it (two
+  // separate signs it was deleted, not a wrong address or a server hiccup).
+  let serverCalendarKeys: Set<string> | null = null;
   try {
     const calendars = await client.fetchCalendars();
     const calByKey = new Map(calendars.map((c) => [davUrlKey(String(c.url)), c]));
+    serverCalendarKeys = new Set(calByKey.keys());
     for (const list of listsAll().filter((l) => l.caldav_account_id === account.id && l.caldav_calendar_url)) {
       const cal = calByKey.get(davUrlKey(list.caldav_calendar_url!));
       const color = normalizeCalendarColor(cal?.calendarColor);
@@ -706,10 +737,19 @@ export async function syncAccount(account: CaldavAccount): Promise<SyncResult[]>
     }
   } catch { /* non-fatal */ }
 
-  const linkedLists = listsAll().filter((l) => l.caldav_account_id === account.id && l.caldav_calendar_url);
+  const linkedLists = listsAll().filter((l) => l.caldav_account_id === account.id && l.caldav_calendar_url && (!opts.onlyListId || l.id === opts.onlyListId));
   const results: SyncResult[] = [];
   for (const list of linkedLists) {
-    results.push(await syncList(client, list));
+    const r = await syncList(client, list);
+    results.push(r);
+    if (r.gone) {
+      if (serverCalendarKeys && !serverCalendarKeys.has(davUrlKey(list.caldav_calendar_url!))) {
+        markListServerGone(list);
+        r.errors = [];
+        r.wentLocal = list.name;
+      }
+      continue;
+    }
     // Two-way sync for this calendar's VEVENTs. Runs after task sync.
     // Recurring events stay read-only (server always wins); non-recurring
     // events get the same etag/dirty/conflict handling as tasks. Failures are
@@ -752,12 +792,6 @@ async function syncEvents(client: Client, list: TaskList) {
       if ((evParseIdx++ % 20) === 0) await yieldTick();
       const parsed = parseVEvent(obj.data || "");
       if (!parsed) continue;
-      // TEMP diagnostic -- comparing Tasks Desktop's own pushed VALARM
-      // against Thunderbird's, to see why Android isn't firing ours. Remove
-      // once resolved.
-      if ((obj.data || "").includes("VALARM")) {
-        syncLog(`VALARM-DEBUG event "${parsed.title}":\n${obj.data}`);
-      }
       remoteUids.add(parsed.uid);
       remoteByUid.set(parsed.uid, { url: obj.url, etag: obj.etag || "", parsed });
     }
@@ -875,6 +909,7 @@ async function syncEvents(client: Client, list: TaskList) {
             filename,
             iCalString: ics
           });
+          assertStored(created);
           const href = created.url || `${calendarUrl}${filename}`;
           const etag = created.headers?.get?.("etag") || null;
           eventUpdate(local.id, { caldav_uid: uid, caldav_href: href, caldav_etag: etag } as Partial<CalendarEvent>);
@@ -913,6 +948,7 @@ async function syncEvents(client: Client, list: TaskList) {
               filename,
               iCalString: ics
             });
+            assertStored(created);
             const href = created.url || `${calendarUrl}${filename}`;
             const etag = created.headers?.get?.("etag") || null;
             eventUpdate(local.id, { caldav_href: href, caldav_etag: etag } as Partial<CalendarEvent>);
@@ -937,6 +973,7 @@ async function syncEvents(client: Client, list: TaskList) {
           const updated = await client.updateCalendarObject({
             calendarObject: { url: href, data: ics, etag: local.caldav_etag || "" }
           });
+          assertStored(updated);
           const etag = updated.headers?.get?.("etag") || null;
           eventUpdate(local.id, { caldav_etag: etag || local.caldav_etag } as Partial<CalendarEvent>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, title: local.title });
@@ -970,6 +1007,19 @@ async function syncEvents(client: Client, list: TaskList) {
       .prepare(`SELECT * FROM events WHERE list_id = ? AND deleted = 1 AND caldav_uid IS NOT NULL`)
       .all(list.id) as unknown as CalendarEvent[];
     for (const e of deletedWithRemote) {
+      // Another row here still uses this server item: drop only this row.
+      if (sharesServerItem(db, "events", e.id, list.id, e.caldav_uid, e.caldav_href)) {
+        syncLog(`event delete for "${e.title}" kept on the server: another copy here still uses it`);
+        eventDelete(e.id, true);
+        continue;
+      }
+      // A delete for an item outside this calendar (left from before the list was
+      // linked here) is never sent: drop only this row (Fable review 2026-12-16, finding 2).
+      if (!hrefInCollection(e.caldav_href, calendarUrl)) {
+        syncLog(`event delete for "${e.title}" not sent: its server copy is not in this calendar`);
+        eventDelete(e.id, true);
+        continue;
+      }
       // Same guard as tasks: only hard-delete locally once the server copy is
       // gone (2xx or 404/410). A failed delete keeps the tombstone so the pull
       // can't resurrect the event and it retries next sync.
@@ -1051,6 +1101,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
         const clear = `List "${list.name}" is linked to a calendar that no longer exists on the server (404 at ${calendarUrl}). Re-link this list to a current calendar in Settings, or remove it.`;
         syncLog(clear);
         result.errors.push(clear);
+        result.gone = true;
         return result;
       }
       throw err;
@@ -1062,12 +1113,6 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       if ((tParseIdx++ % 20) === 0) await yieldTick();
       const parsed = parseVTodo(obj.data || "");
       if (parsed) remoteByUid.set(parsed.uid, { url: obj.url, etag: obj.etag || "", data: obj.data || "" });
-      // TEMP diagnostic -- comparing Tasks Desktop's own pushed VALARM
-      // against Thunderbird's, to see why Android isn't firing ours. Remove
-      // once resolved.
-      if (parsed && (obj.data || "").includes("VALARM")) {
-        syncLog(`VALARM-DEBUG task "${parsed.title}":\n${obj.data}`);
-      }
     }
 
     // Includes soft-deleted rows -- a local delete not yet pushed must not be
@@ -1239,6 +1284,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
             filename,
             iCalString: ics
           });
+          assertStored(created);
           const href = created.url || `${calendarUrl}${filename}`;
           const etag = created.headers?.get?.("etag") || null;
           taskUpdate(local.id, {
@@ -1273,6 +1319,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
               filename,
               iCalString: ics
             });
+            assertStored(created);
             const href = created.url || `${calendarUrl}${filename}`;
             const etag = created.headers?.get?.("etag") || null;
             taskUpdate(local.id, { caldav_href: href, caldav_etag: etag } as Partial<Task>);
@@ -1303,6 +1350,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
               etag: local.caldav_etag || ""
             }
           });
+          assertStored(updated);
           const etag = updated.headers?.get?.("etag") || null;
           taskUpdate(local.id, {
             caldav_etag: etag || local.caldav_etag
@@ -1342,6 +1390,19 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       .prepare(`SELECT * FROM tasks WHERE list_id = ? AND deleted = 1 AND caldav_uid IS NOT NULL`)
       .all(list.id) as unknown as Task[];
     for (const t of deletedWithRemote) {
+      // Another row here still uses this server item: drop only this row.
+      if (sharesServerItem(db, "tasks", t.id, list.id, t.caldav_uid, t.caldav_href)) {
+        syncLog(`task delete for "${t.title}" kept on the server: another copy here still uses it`);
+        taskDelete(t.id, true);
+        continue;
+      }
+      // A delete for an item outside this calendar (left from before the list was
+      // linked here) is never sent: drop only this row (Fable review 2026-12-16, finding 2).
+      if (!hrefInCollection(t.caldav_href, calendarUrl)) {
+        syncLog(`task delete for "${t.title}" not sent: its server copy is not in this calendar`);
+        taskDelete(t.id, true);
+        continue;
+      }
       // Only hard-delete locally once the server copy is actually gone.
       // deleteCalendarObject returns a Response (it does NOT throw on an HTTP
       // error status), so a failed delete used to be ignored while the local
@@ -1381,4 +1442,33 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
 
   syncLog(`--- sync done: list "${list.name}": pulled ${result.pulled}, pushed ${result.pushed}, errors ${result.errors.length}`);
   return result;
+}
+
+/** Whether another live row points at the same server item as row `id`: the
+ *  same UID in this address book or list, or the same href anywhere. Then the server item must
+ *  NOT be deleted: the other row still uses it, and losing it there too is how
+ *  Merge all deleted 289 contacts on 2026-12-16 (an older sync bug had left two
+ *  local rows for each card; deleting "the copy" deleted the only server card,
+ *  and the next sync pruned the row that was kept). */
+function sharesServerItem(db: any, table: "contacts" | "tasks" | "events", id: string, parentId: string, uid: string | null | undefined, href: string | null | undefined): boolean {
+  const p = table === "contacts" ? "carddav" : "caldav";
+  const parentCol = table === "contacts" ? "address_book_id" : "list_id";
+  const row = db
+    // The same UID in this book or list, or the same server address anywhere
+    // (one server collection connected as two books or lists).
+    .prepare(`SELECT 1 AS x FROM ${table} WHERE deleted = 0 AND id <> ? AND ((${parentCol} = ? AND ${p}_uid IS NOT NULL AND ${p}_uid = ?) OR (${p}_href IS NOT NULL AND ${p}_href = ?)) LIMIT 1`)
+    .get(id, parentId, uid ?? "", href ?? "");
+  return !!row;
+}
+
+/** Throws when the server refused an upload. tsdav's create and update calls
+ *  return the HTTP response and do not throw on an error status, so a refused
+ *  upload (403 read-only, 409/412 conflict, 413 too large, 5xx) used to be
+ *  recorded as sent: the row was marked clean, and the next sync's prune
+ *  deleted it here too. Now the caller's catch reports it and the row stays
+ *  waiting for the next sync (Fable review 2026-12-16, finding 1). */
+function assertStored(res: any): void {
+  if (res && typeof res.ok === "boolean" && !res.ok) {
+    throw new Error(`the server refused it: HTTP ${res.status ?? "?"}${res.statusText ? ` ${res.statusText}` : ""}`);
+  }
 }

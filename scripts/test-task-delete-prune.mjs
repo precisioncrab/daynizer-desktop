@@ -204,7 +204,7 @@ try {
   check(row(mine.id).caldav_uid === "m1" && row(mine.id).dirty === 0, "task already in the target calendar keeps its identity");
   const f = row(foreign.id);
   check(f.caldav_uid === null && f.caldav_href === null && f.caldav_etag === null && f.dirty === 1, "foreign task: identity cleared, marked dirty");
-  check(row(foreignTomb.id).caldav_uid === "f2", "tombstone left alone");
+  check(row(foreignTomb.id) === undefined, "a delete waiting from the old calendar is dropped here, never sent to it");
   check(row(fresh.id).caldav_uid === null, "never-synced task unchanged");
   const fe = raw.prepare(`SELECT * FROM events WHERE id = ?`).get(fev.id);
   check(fe.caldav_uid === null && fe.dirty === 1, "foreign event: identity cleared, marked dirty");

@@ -1,0 +1,28 @@
+# Radicale rights (type from_file). Sections are checked top to bottom; the first match wins.
+# R/W = the principal folder itself, r/w = the collections (calendars, task lists, address books).
+# Radicale reads this file on every request; no restart needed after a change.
+
+# To share one collection with another user, put a section like this ABOVE [root]
+# (the collection ID is the folder name under data/collections/collection-root/<owner>/):
+# [share-family-calendar]
+# user: alice
+# collection: bob/<collection-id>
+# permissions: rw
+
+# Any logged-in user may list the root.
+[root]
+user: .+
+collection:
+permissions: R
+
+# Each user owns their own principal folder ...
+[principal]
+user: .+
+collection: {user}
+permissions: RW
+
+# ... and every collection inside it.
+[collections]
+user: .+
+collection: {user}/[^/]+
+permissions: rw
