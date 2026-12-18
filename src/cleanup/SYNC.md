@@ -4,6 +4,18 @@ This folder is Contacts Cleanup's code (`Projects/Contacts-Cleanup/contacts-clea
 same author), copied at its commit `f30926c` (test build 0.1.21) on 2026-10-24. A fix in one should be
 copied to the other.
 
+## Keeping the two in step (rule, 2026-12-18)
+
+Contacts Cleanup stays equal to Daynizer's Contacts tab. A change here is not finished until Contacts Cleanup has it too.
+
+- **When does this apply?** When a change touches a file in this folder, the Contacts tab (the sidebar, the contact list, the editor, import, back up and restore, mailing lists, labels), or logic that both use (vCard reading and writing, duplicates, phone numbers, the undo history, zip files).
+- **What to do:** make the same change in `Projects/Contacts-Cleanup/contacts-cleanup/` in the same piece of work. Copy a file from "Copied unchanged" as it is. Apply the change by hand to a file from "Copied with Daynizer changes" and to Contacts Cleanup's own `ui/tab.js` and `ui/views/contacts.js`. Run `npm test` there. Commit and push there. Then write what changed in this file.
+- **Releases:** when a Daynizer release contains such a change, build a Contacts Cleanup test build with the next version number, and tell the maintainer that it waits for a test and an upload to addons.thunderbird.net.
+- **What does not apply:** Daynizer's own sync (CardDAV and CalDAV in `electron/` and `thunderbird-addon/background/`), tasks, lists and calendars. Contacts Cleanup has no sync of its own: Thunderbird syncs its address books. If a sync fix changes what a clean-up tool must do (for example, which copy a merge may delete), look at Contacts Cleanup's `lib/addressbook.js` and write here what you found.
+- The same rule in the other direction is in Contacts Cleanup's `AGENTS.md`.
+
+**State on 2026-12-18:** Contacts Cleanup 0.1.29 equals the Contacts tab of Daynizer 0.9.5: Merge multiple, Back up, Restore from backup. Its restore goes through the undo history (`core/restore.js` there makes `createBook` and `create` changes; Undo deletes the restored address books). Daynizer's restore is its own (`RestoreBackupModal.tsx`, `electron/restore.ts`, `thunderbird-addon/background/restore.ts`) and has no Undo. `lib/unzip.js` gained the MPL header in both on that day.
+
 **Copied unchanged:** `core/*.js`, `ui/dom.js`, `ui/parts.js`, `ui/merge-fields.js`, `ui/omemo-state.js`,
 `ui/views/duplicates.js`, `lib/omemo.js`, `lib/zip.js`, `lib/backup.js`, `lib/unzip.js` (2026-12-16: the backup .zip and reading it back for File > Restore from backup; each tab has its own `backupBooks`, Daynizer's in `controller.js` with the desktop save dialog through `options.saveZip`). Contacts Cleanup's tests (`npm test` there) cover `core/`.
 

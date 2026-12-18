@@ -1,3 +1,7 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
 // Read a .zip in the browser: the files our backup writes (stored) and zips
 // Windows, macOS or 7-Zip remade (deflated, through DecompressionStream). Only
 // what a backup needs: no encryption, no Zip64, no multi-part archives.
