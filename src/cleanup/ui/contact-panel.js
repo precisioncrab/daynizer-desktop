@@ -92,7 +92,7 @@ function isDirty(ctx, d, card) {
     const m = d.model;
     return Boolean(m.fn || m.given || m.family || m.org || m.phones.length || m.emails.length || m.chats.length);
   }
-  return d.book !== card.parentId || comparable(modelToVCard(card.vCard, d.model)) !== comparable(card.vCard);
+  return d.book !== card.parentId || comparable(modelToVCard(card.vCard, d.model, d.base)) !== comparable(card.vCard);
 }
 
 /**
@@ -139,7 +139,7 @@ async function save(ctx, card, d) {
     ctx.state.selected = entry.cards[0].id;
     await ctx.saveSettings({ newCardBook: d.book });
   } else {
-    const vCard = modelToVCard(card.vCard, d.model);
+    const vCard = modelToVCard(card.vCard, d.model, d.base);
     name = cardModel(vCard).fn || cardLabel(card);
     const moved = d.book !== card.parentId;
     const changes = moved
@@ -324,7 +324,7 @@ export function contactPanel(ctx, card, { before = null } = {}) {
       : null,
     card && !card.shadowed ? linkedNotice(ctx, card, d) : null,
     card && d.touched && d.base !== card.vCard
-      ? h("div", { class: "notice warn" }, "This contact changed (by a sync, or in its other editor) while you were editing it. Saving writes your changes over it. ",
+      ? h("div", { class: "notice warn" }, "This contact changed (by a sync, or in its other editor) while you were editing it. Saving keeps those changes and writes yours only into the fields you changed. ",
         h("button", { class: "link", onClick: () => {
           ctx.state.drafts.delete(card.id);
           ctx.render();

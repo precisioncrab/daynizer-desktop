@@ -1,3 +1,13 @@
+## Unreleased (for the next version; fold into its notes at release time)
+
+- **Fixed: saving a contact could drop a detail a sync added meanwhile.** When a contact changed (by a
+  sync, or in Thunderbird) while you were editing it in the Contacts tab, saving wrote every field of
+  your edit over it, so a phone number or email address that arrived in between was lost. Now only the
+  fields you changed are written, and values that arrived meanwhile are kept beside yours.
+- **Fixed: a failed save of the clean-up history could leave the Contacts tab stuck.** The progress bar
+  stayed and every clean-up button stayed greyed out until Daynizer was restarted. Now the tab always
+  recovers, and a message says when the history couldn't be saved in full.
+
 Daynizer v0.9.5
 
 Changes since v0.9.4. Daynizer remains beta, pre-1.0, keep a backup of anything important.

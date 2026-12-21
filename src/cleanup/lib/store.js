@@ -41,6 +41,7 @@ export async function getMany(keys) {
     }
     tx.oncomplete = () => resolve(out);
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("The clean-up store was not read."));
   });
 }
 
@@ -54,5 +55,7 @@ export async function setMany(values) {
     }
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    // A full disk aborts the transaction (QuotaExceededError) without an error event: without this the save never ended.
+    tx.onabort = () => reject(tx.error ?? new Error("The clean-up store was not written."));
   });
 }

@@ -239,9 +239,46 @@ export function createCleanup(options) {
     render();
   }
 
+  /**
+   * Writes to the clean-up store. A failed write (storage full, say) is told
+   * and never leaves the pages stuck; they keep working with what they have.
+   * True when it was saved.
+   */
+  async function store(values, what) {
+    try {
+      await setMany(values);
+      return true;
+    } catch (e) {
+      console.error(`[cleanup] couldn't save ${what}`, e);
+      toast(`Couldn't save ${what}: ${e?.message ?? e}`, { error: true });
+      return false;
+    }
+  }
+
+  /**
+   * Saves the undo history and what goes with it. When it doesn't fit, the
+   * oldest changes are left out of what's saved (all but the last 10, then
+   * all but the newest); these pages keep the whole history. Null when all
+   * of it was saved, else a sentence for the message.
+   */
+  async function storeHistory() {
+    const all = state.history.length;
+    let failure = null;
+    for (const keep of [...new Set([all, Math.min(all, 10), Math.min(all, 1)])]) {
+      try {
+        await setMany({ history: state.history.slice(0, keep), generated: state.generated, dismissed: [...state.dismissed] });
+        return keep === all ? null : ` The older changes could not be saved (${failure?.message ?? failure}): after Daynizer is closed, ${keep === 1 ? "only the newest change" : `only the last ${keep} changes`} can be undone.`;
+      } catch (e) {
+        failure = e;
+        console.error(`[cleanup] couldn't save the change history (${keep} of ${all} changes)`, e);
+      }
+    }
+    return ` The change history could not be saved (${failure?.message ?? failure}): Undo works until Daynizer is closed.`;
+  }
+
   async function saveSettings(patch) {
     state.settings = { ...state.settings, ...patch };
-    await setMany({ settings: state.settings });
+    await store({ settings: state.settings }, "the settings");
     recompute();
     render();
   }
@@ -250,7 +287,7 @@ export function createCleanup(options) {
     for (const pair of pairs) {
       state.dismissed.add(pair);
     }
-    await setMany({ dismissed: [...state.dismissed] });
+    await store({ dismissed: [...state.dismissed] }, "what you marked as not duplicates");
     state.selected = null;
     recompute();
     render();
@@ -258,7 +295,7 @@ export function createCleanup(options) {
 
   async function saveLinks(links, redraw = true) {
     state.links = links;
-    await setMany({ links });
+    await store({ links }, "the linked copies");
     if (redraw) {
       render();
     }
@@ -269,7 +306,7 @@ export function createCleanup(options) {
     for (const uid of uids) {
       state.copiesLeft[left ? "add" : "delete"](uid);
     }
-    await setMany({ copiesLeft: [...state.copiesLeft] });
+    await store({ copiesLeft: [...state.copiesLeft] }, "the copies left as they are");
     state.selected = null;
     render();
   }
@@ -359,31 +396,65 @@ export function createCleanup(options) {
     applying = true;
     state.busy = { done: 0, total: changes.length };
     render();
-    const { entry, error, results } = await applyChanges(api, title, changes, (done, total) => {
-      state.busy = { done, total };
-      renderProgress();
-    });
-    if (extra.onDone) {
-      await extra.onDone(results, entry);
-    }
-    // Cards, or mailing lists alone (made, deleted, someone put on or taken off).
-    const changed = entryChanged(entry);
-    if (changed) {
-      if (extra.generated) {
-        const done = new Set(entry.cards.map((c) => c.id));
-        entry.generated = {
-          added: (extra.generated.added ?? []).filter(([id]) => done.has(id)),
-          removed: (extra.generated.removed ?? []).filter(([id]) => done.has(id)),
-        };
-        trackGenerated(entry.generated, +1);
+    let entry = null;
+    let error = null;
+    let note = null;
+    // Whatever fails below, the pages are never left busy (Contacts Cleanup's code review 2026-11-11, finding 2).
+    try {
+      let results;
+      ({ entry, error, results } = await applyChanges(api, title, changes, (done, total) => {
+        state.busy = { done, total };
+        renderProgress();
+      }));
+      if (extra.onDone) {
+        try {
+          await extra.onDone(results, entry);
+        } catch (e) {
+          console.error("[cleanup] after a change", e);
+          error ??= e?.message ?? String(e);
+        }
       }
-      state.history = addEntry(state.history, entry);
-      // Daynizer: Edit > Undo (Ctrl+Z) gets the change as soon as it's made, before anything below can fail.
-      options.onApplied(entry);
-      await setMany({ history: state.history, generated: state.generated, dismissed: [...state.dismissed] })
-        .catch((e) => console.error("[cleanup] couldn't save the change history", e));
+      // Cards, or mailing lists alone (made, deleted, someone put on or taken off).
+      if (entryChanged(entry)) {
+        if (extra.generated) {
+          const done = new Set(entry.cards.map((c) => c.id));
+          entry.generated = {
+            added: (extra.generated.added ?? []).filter(([id]) => done.has(id)),
+            removed: (extra.generated.removed ?? []).filter(([id]) => done.has(id)),
+          };
+          trackGenerated(entry.generated, +1);
+        }
+        state.history = addEntry(state.history, entry);
+        // Daynizer: Edit > Undo (Ctrl+Z) gets the change as soon as it's made, before anything below can fail.
+        options.onApplied(entry);
+        note = await storeHistory();
+      }
+    } catch (e) {
+      console.error("[cleanup] applying changes", e);
+      error ??= e?.message ?? String(e);
+    } finally {
+      state.busy = null;
     }
-    state.busy = null;
+    const changed = Boolean(entry) && entryChanged(entry);
+    try {
+      await reloadAfterChange();
+    } finally {
+      applying = false;
+    }
+    if (changed) {
+      quietUntil = Date.now() + 2000;
+      options.onChanged();
+    }
+    if (error) {
+      toast(`Stopped: ${error}${changed ? ` ${plural(entry.cards.length, "card was", "cards were")} changed before that.` : ""}${note ?? ""}`, { error: true, entry: changed ? entry : null });
+    } else {
+      toast(`${title}.${note ?? ""}`, { entry, error: Boolean(note) });
+    }
+    return changed ? entry : null;
+  }
+
+  /** Reads the contacts again after a change; a failure there leaves the pages usable. */
+  async function reloadAfterChange() {
     try {
       await reload();
     } catch (e) {
@@ -391,17 +462,6 @@ export function createCleanup(options) {
       state.loading = false;
       render();
     }
-    applying = false;
-    if (changed) {
-      quietUntil = Date.now() + 2000;
-      options.onChanged();
-    }
-    if (error) {
-      toast(`Stopped: ${error}${changed ? ` ${plural(entry.cards.length, "card was", "cards were")} changed before that.` : ""}`, { error: true, entry: changed ? entry : null });
-    } else {
-      toast(`${title}.`, { entry });
-    }
-    return changed ? entry : null;
   }
 
   /**
@@ -448,41 +508,52 @@ export function createCleanup(options) {
     applying = true;
     state.busy = { text: "Undoing…" };
     render();
-    let result = await undoEntry(api, entry);
-    if (!result.done && result.conflicts.length && !result.error) {
+    let result;
+    let note = null;
+    try {
+      result = await undoEntry(api, entry);
+      if (!result.done && result.conflicts.length && !result.error) {
+        state.busy = null;
+        render();
+        const reasons = { changed: "changed since", missing: "deleted since", exists: "is back already" };
+        const go = await confirmDialog({
+          title: "Some cards changed since",
+          body: [
+            h("p", {}, `Undoing "${entry.title}" puts these cards back as they were before it, and anything changed on them since is lost:`),
+            h("ul", {}, result.conflicts.map((c) => h("li", {}, `${c.label}: ${reasons[c.reason]}`))),
+          ],
+          ok: "Undo anyway",
+          danger: true,
+        });
+        if (!go) {
+          applying = false;
+          return;
+        }
+        state.busy = { text: "Undoing…" };
+        render();
+        result = await undoEntry(api, entry, { force: true });
+      }
+      if (result.done) {
+        entry.undone = true;
+        if (entry.generated) {
+          trackGenerated(entry.generated, -1);
+        }
+        note = await storeHistory();
+      }
+    } catch (e) {
+      console.error("[cleanup] undoing a change", e);
+      result = { done: false, error: e?.message ?? String(e) };
+    } finally {
       state.busy = null;
-      render();
-      const reasons = { changed: "changed since", missing: "deleted since", exists: "is back already" };
-      const go = await confirmDialog({
-        title: "Some cards changed since",
-        body: [
-          h("p", {}, `Undoing "${entry.title}" puts these cards back as they were before it, and anything changed on them since is lost:`),
-          h("ul", {}, result.conflicts.map((c) => h("li", {}, `${c.label}: ${reasons[c.reason]}`))),
-        ],
-        ok: "Undo anyway",
-        danger: true,
-      });
-      if (!go) {
-        applying = false;
-        return;
-      }
-      state.busy = { text: "Undoing…" };
-      render();
-      result = await undoEntry(api, entry, { force: true });
     }
-    if (result.done) {
-      entry.undone = true;
-      if (entry.generated) {
-        trackGenerated(entry.generated, -1);
-      }
-      await setMany({ history: state.history, generated: state.generated, dismissed: [...state.dismissed] });
+    try {
+      await reloadAfterChange();
+    } finally {
+      applying = false;
     }
-    state.busy = null;
-    await reload();
-    applying = false;
     quietUntil = Date.now() + 2000;
     options.onChanged();
-    toast(result.done ? `Undone: ${entry.title}.` : `Couldn't undo: ${result.error}`, { error: !result.done });
+    toast(result.done ? `Undone: ${entry.title}.${note ?? ""}` : `Couldn't undo: ${result.error}`, { error: !result.done || Boolean(note) });
   }
 
   /* ---------- Toast and dialog (in their own .cleanup layer, over Daynizer) ---------- */

@@ -126,10 +126,25 @@ function setSingle(vcard, name, value, afterNames, encode = escapeText, params =
   }
 }
 
-/** The vCard with the editor's fields written in; untouched fields keep their lines as they are. */
-export function modelToVCard(vCard, model) {
+/** One value of a field with several, as compared: type, value and parts (not its place). */
+const itemKey = ({ type, value, parts }) => JSON.stringify([type ?? "", value ?? "", parts ?? []]);
+
+/**
+ * The vCard with the editor's fields written in; untouched fields keep their
+ * lines as they are.
+ *
+ * `base` is the card as the editor's fields were made from (the draft's
+ * card); it defaults to `vCard`. When the card changed since (a sync, or
+ * Thunderbird), only the fields the user changed against `base` are
+ * written, so what arrived meanwhile stays: a field the user didn't touch
+ * keeps its current lines, and in a field with several values that the user
+ * did change, a value added elsewhere is kept beside the user's.
+ */
+export function modelToVCard(vCard, model, base = vCard) {
   const vcard = parseVCard(vCard);
-  const was = cardModel(vCard);
+  const was = cardModel(base);
+  const baseLines = base === vCard ? null : parseVCard(base);
+  const now = baseLines ? cardModel(vCard) : was;
   const trim = (s) => String(s ?? "").trim();
   const fn = trim(model.fn) || [trim(model.given), trim(model.family)].filter(Boolean).join(" ") || trim(model.org);
 
@@ -183,8 +198,14 @@ export function modelToVCard(vCard, model) {
     if (sameList(items, was[field.key])) {
       continue;
     }
-    const old = getAll(vcard, field.name);
-    old.forEach((p) => removeProp(vcard, p));
+    const current = getAll(vcard, field.name);
+    // `at` counts the lines of the card the fields were made from.
+    const old = baseLines ? getAll(baseLines, field.name) : current;
+    // Values the card got since the draft was made (not on that card): kept, after the user's.
+    const known = new Set(was[field.key].map(itemKey));
+    const mine = new Set(items.map(itemKey));
+    const arrived = baseLines ? current.filter((p, i) => !known.has(itemKey(now[field.key][i])) && !mine.has(itemKey(now[field.key][i]))) : [];
+    current.forEach((p) => removeProp(vcard, p));
     for (const item of items) {
       const value = field.encode(item.parts ?? item.value);
       const source = item.at !== undefined && item.at !== null ? old[item.at] : null;
@@ -202,10 +223,21 @@ export function modelToVCard(vCard, model) {
       }
       insertAfterAny(vcard, prop, field.after);
     }
+    for (const p of arrived) {
+      insertAfterAny(vcard, parseLine(p.raw), field.after);
+    }
   }
 
-  const categories = String(model.categories ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const split = (s) => String(s ?? "").split(",").map((t) => t.trim()).filter(Boolean);
+  let categories = split(model.categories);
   if (categories.join(", ") !== was.categories) {
+    if (baseLines) {
+      // Labels the card got meanwhile stay; the ones the user took off go.
+      const lower = (list) => new Set(list.map((t) => t.toLowerCase()));
+      const had = lower(split(was.categories));
+      const wanted = lower(categories);
+      categories = [...categories, ...split(now.categories).filter((t) => !had.has(t.toLowerCase()) && !wanted.has(t.toLowerCase()))];
+    }
     getAll(vcard, "CATEGORIES").forEach((p) => removeProp(vcard, p));
     if (categories.length) {
       insertAfterAny(vcard, makeProp("CATEGORIES", categories.map(escapeText).join(",")), ["NOTE", "URL", "ADR"]);
