@@ -453,7 +453,10 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
       // see that edit (Fable review 2026-12-16, finding 6). Gone meanwhile: skip it.
       const seen = localByUid.get(uid);
       const local = seen ? contactGet(seen.id) : undefined;
-      if (seen && !local) continue;
+      // Moved to another book since, or its server identity changed: it isn't
+      // this card here any more, so leave it be (independent review 2026-12-24,
+      // M2). Its tombstone, if any, is in the list above next time.
+      if (seen && (!local || local.address_book_id !== book.id || local.carddav_uid !== uid)) continue;
       if (local?.deleted) continue;
       if (!local) {
         contactCreate({

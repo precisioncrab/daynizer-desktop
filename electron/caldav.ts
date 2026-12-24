@@ -819,7 +819,10 @@ async function syncEvents(client: Client, list: TaskList) {
       // see that edit (Fable review 2026-12-16, finding 6). Gone meanwhile: skip it.
       const seen = localByUid.get(uid);
       const local = seen ? eventGet(seen.id) : undefined;
-      if (seen && !local) continue;
+      // Moved since (Merge into, another list) or its server identity changed:
+      // it isn't this item here any more, so leave it be (independent review
+      // 2026-12-24, M2). Its tombstone, if any, is in the list above next time.
+      if (seen && (!local || local.list_id !== list.id || local.caldav_uid !== uid)) continue;
       // Recurring events flow through the same etag/dirty/conflict path as
       // non-recurring ones (below), so local per-occurrence edits (exdates /
       // overrides) survive a pull instead of being clobbered by the server copy.
@@ -1154,7 +1157,10 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       // see that edit (Fable review 2026-12-16, finding 6). Gone meanwhile: skip it.
       const seen = localByUid.get(uid);
       const local = seen ? taskGet(seen.id) : undefined;
-      if (seen && !local) continue;
+      // Moved since (Merge into, another list) or its server identity changed:
+      // it isn't this item here any more, so leave it be (independent review
+      // 2026-12-24, M2). Its tombstone, if any, is in the list above next time.
+      if (seen && (!local || local.list_id !== list.id || local.caldav_uid !== uid)) continue;
       if (local?.deleted) {
         // Deleted locally, not yet pushed -- don't resurrect it. The push-delete
         // phase below removes it from the server this same round.

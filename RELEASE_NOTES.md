@@ -41,8 +41,9 @@
   change was never sent (the server and your other devices kept the older text). The same could
   happen when a sync brought in a change from another device while you were editing the item here.
   Now the change made meanwhile waits for the next sync and is sent then; when both sides changed,
-  the usual rule applies (the server's version, and yours kept as a "conflicted copy"). Desktop app
-  and Thunderbird add-on.
+  the usual rule applies (the server's version, and yours kept as a "conflicted copy"). An item
+  moved to another list or address book while a sync was bringing changes in is left alone by that
+  sync. Desktop app and Thunderbird add-on.
 - **Fixed: Merge into could lose an item the target's server refused.** Merging one list into another
   deleted the items from the first list's calendar before the second had them; an item the second
   server refused (too large, read-only calendar) was then gone from the server. Now an item's old
