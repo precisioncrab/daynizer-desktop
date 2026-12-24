@@ -277,6 +277,7 @@ declare global {
         export: (id: string) => Promise<{ ok: boolean; canceled?: boolean; count?: number; path?: string }>;
         merge: (sourceId: string, targetId: string) => Promise<{ tasks: number; events: number }>;
         rowCount: (id: string) => Promise<number>;
+        waitingMoves: (id: string) => Promise<number>;
       };
       /** File > Back up everything: every list as .ics; saving the .zip (desktop: a save dialog; add-on: a download). */
       backup: {
@@ -308,6 +309,8 @@ declare global {
       /** Absent in the Thunderbird add-on shim -- always optional-chain. */
       addressbooks?: {
         all: () => Promise<AddressBook[]>;
+        /** Contacts moved out of this book whose new card isn't stored yet. */
+        waitingMoves: (id: string) => Promise<number>;
         create: (name: string, color?: string) => Promise<AddressBook>;
         update: (id: string, patch: Partial<AddressBook>) => Promise<AddressBook>;
         delete: (id: string) => Promise<void>;

@@ -1163,8 +1163,14 @@ export default function App() {
   async function deleteBook(b: AddressBook) {
     const n = contacts.filter((c) => c.address_book_id === b.id && !c.deleted).length;
     const linked = !!(b.carddav_account_id && b.carddav_addressbook_url);
+    // Contacts moved out of it whose new book hasn't stored them yet: their
+    // only server card is in this book (independent review 2026-12-24, S4).
+    const waiting = linked ? await (window.api.addressbooks?.waitingMoves?.(b.id) ?? Promise.resolve(0)).catch(() => 0) : 0;
+    const waitNote = waiting > 0
+      ? ` ${waiting} contact${waiting === 1 ? "" : "s"} moved out of it ${waiting === 1 ? "hasn't" : "haven't"} reached ${waiting === 1 ? "its" : "their"} new address book on the server yet: ${waiting === 1 ? "its only server card is" : "their only server cards are"} in this one and would be deleted with it. Sync first and check the sync errors.`
+      : "";
     const confirmMsg = linked
-      ? `Delete "${b.name}" and its ${n} contact(s)? This also removes it from the server.`
+      ? `Delete "${b.name}" and its ${n} contact(s)? This also removes it from the server.${waitNote}`
       : `Delete "${b.name}" and its ${n} contact(s)? This is a local-only address book.`;
     if (!window.confirm(confirmMsg)) return;
     if (linked) {

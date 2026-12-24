@@ -14,6 +14,8 @@ import {
   listDelete,
   listMergeInto,
   listRowCount,
+  listWaitingMoves,
+  bookWaitingMoves,
   countDirtyItems,
   tasksAll,
   tasksByList,
@@ -1003,6 +1005,7 @@ function registerIpc() {
   ipcMain.handle("lists:delete", (_e, id: string) => listDelete(id));
   ipcMain.handle("lists:merge", (_e, sourceId: string, targetId: string) => listMergeInto(sourceId, targetId));
   ipcMain.handle("lists:rowCount", (_e, id: string) => listRowCount(id));
+  ipcMain.handle("lists:waitingMoves", (_e, id: string) => listWaitingMoves(id));
   /** Every task (VTODO) and event (VEVENT) of a list as one VCALENDAR, the
    *  way the sync push writes them (reminders as VALARMs, recurring events with
    *  their exdates and overrides). Lists > Export and File > Back up everything. */
@@ -1079,6 +1082,7 @@ function registerIpc() {
   ipcMain.handle("events:delete", (_e, id: string, hard?: boolean) => eventDelete(id, hard));
 
   ipcMain.handle("addressbooks:all", () => addressBooksAll());
+  ipcMain.handle("addressbooks:waitingMoves", (_e, id: string) => bookWaitingMoves(id));
   ipcMain.handle("addressbooks:create", (_e, name: string, color?: string) => addressBookCreate(name, color));
   ipcMain.handle("addressbooks:update", async (_e, id: string, patch: any) => {
     const before = addressBooksAll().find((b) => b.id === id);

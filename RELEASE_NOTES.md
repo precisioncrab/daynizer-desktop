@@ -54,7 +54,9 @@
   a sync simply keeps its server copy. Desktop app and Thunderbird add-on.
 - **Delete and Merge into say what they delete on the server.** Deleting a synced list, or merging it
   into another, deletes its whole calendar on the server, events and items Daynizer can't read
-  included. The confirmation now says so.
+  included. The confirmation now says so, and it also says when items moved out of that list (or
+  contacts moved out of an address book being deleted) haven't reached their new place on the
+  server yet, since their only server copy would go with it.
 - **Fixed (Thunderbird add-on): a new task could be made twice after a pause.** When Thunderbird had
   put Daynizer's background to sleep, the tab sent a change again if the first try went unanswered,
   even when the background had already made it. Now only reads and Sync are sent again; a change is

@@ -610,6 +610,29 @@ export function listRowCount(id: string): number {
   return Number(t.n) + Number(e.n);
 }
 
+/** Items moved out of this list whose new copy isn't stored yet: their only
+ *  server copy is still in this list's calendar, so Delete list says so
+ *  (independent review 2026-12-24, S4). */
+export function listWaitingMoves(id: string): number {
+  let n = 0;
+  for (const table of ["tasks", "events"] as const) {
+    const rows = getDb()
+      .prepare(`SELECT moved_to FROM ${table} WHERE list_id = ? AND deleted = 1 AND caldav_uid IS NOT NULL AND moved_to IS NOT NULL`)
+      .all(id) as { moved_to: string }[];
+    for (const r of rows) if (!movedCopyStored(table, r.moved_to, id)) n++;
+  }
+  return n;
+}
+
+/** listWaitingMoves for an address book: contacts moved out of it whose new
+ *  card isn't stored yet (independent review 2026-12-24, S1 and S4). */
+export function bookWaitingMoves(id: string): number {
+  const rows = getDb()
+    .prepare(`SELECT moved_to FROM contacts WHERE address_book_id = ? AND deleted = 1 AND carddav_uid IS NOT NULL AND moved_to IS NOT NULL`)
+    .all(id) as { moved_to: string }[];
+  return rows.filter((r) => !movedContactStored(r.moved_to, id)).length;
+}
+
 /** True when a list holds any task or event that isn't deleted. */
 export function listHasData(id: string): boolean {
   const db = getDb();

@@ -138,11 +138,13 @@ async function run(label, api) {
     for (let i = 0; i < 2; i++) await carddav.syncAccountContacts(acc);
     check((await files("ka")) === 2, `refused in the new book: the old card stays on the server (${await files("ka")} in the old book)`);
     check(waiting() === 1, "and its delete waits");
+    check((await db.bookWaitingMoves(KA.id)) === 1, "Delete address book would say one contact still waits for it (S4)");
     // Then the note is made small again: the copy is stored, the delete goes.
     await db.contactUpdate(kim.id, { notes: "short" });
     if (persist) await persist();
     for (let i = 0; i < 2; i++) await carddav.syncAccountContacts(acc);
     check((await files("ka")) === 1 && (await files("kb")) === 1 && waiting() === 0, "once stored in the new book: the old card goes");
+    check((await db.bookWaitingMoves(KA.id)) === 0, "and nothing waits for the old book any more");
 
     // 2. Lee moves to KB and straight back, then is edited, before any sync.
     await db.contactUpdate(lee.id, { address_book_id: KB.id });

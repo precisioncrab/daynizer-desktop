@@ -137,6 +137,8 @@ async function run(label, api) {
     check(!(await onServer(srv, "u/src/a.ics")), "the item the target stored is gone from the source");
     check(!(await onServer(srv, "u/src/e.ics")), "the event the target stored is gone from the source");
     check((await db.listRowCount(src.id)) > 0, "the source list is kept while a delete waits (Merge into does not delete it)");
+    // What Delete list warns about (independent review 2026-12-24, S4).
+    check((await db.listWaitingMoves(src.id)) === 1, "one moved item still waits for this list (Delete list says so)");
 
     // Once the target has it, the waiting delete goes out.
     const moved = (await db.tasksByList(dst.id)).find((t) => t.title === "Grows");
@@ -145,6 +147,7 @@ async function run(label, api) {
     await caldav.syncAccount(acc, { onlyListId: src.id });
     check(!(await onServer(srv, "u/src/b.ics")), "after the target stored it, the source copy is deleted");
     check((await db.listRowCount(src.id)) === 0, "and the source list is empty, ready to be removed");
+    check((await db.listWaitingMoves(src.id)) === 0, "and nothing waits for it any more");
     const dstTitles = (await db.tasksByList(dst.id)).map((t) => t.title).sort().join();
     check(dstTitles === "Grows,Small", `the target has both tasks (${dstTitles})`);
 
