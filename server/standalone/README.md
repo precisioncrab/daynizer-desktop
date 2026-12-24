@@ -80,7 +80,7 @@ Fill in the address, username and password, and it shows a QR code for DAVx5 the
 built-in server does. **Read the warning on that page first:** the QR code and link carry the password in
 plain text. Scan it once; don't keep it as a screenshot or send it anywhere.
 
-**Scan it with Binary Eye** (a free QR scanner, from F-Droid), then tap the link it shows. DAVx5 opens
+**Scan it with Binary Eye** (a free QR scanner, from F-Droid, also on Google Play), then tap the link it shows. DAVx5 opens
 with the address, username and password filled in. Do not use the phone camera or DAVx5's own scanner:
 a camera app does not open a `caldavs://` link, and DAVx5's own scanner only reads `davx5://setup?config=...`
 codes. If the scan does not work, type the address, username and password into DAVx5 by hand

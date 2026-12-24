@@ -1545,7 +1545,7 @@ export default function SettingsModal({
                         />
                         <div style={{ fontSize: 12, color: "var(--text-muted)", maxWidth: 300, lineHeight: 1.6 }}>
                           <strong>Install DAVx5 and Binary Eye first</strong> (Binary Eye is a free QR
-                          scanner, on F-Droid). Scan this code <strong>with Binary Eye</strong> and tap the
+                          scanner, on F-Droid, also on Google Play). Scan this code <strong>with Binary Eye</strong> and tap the
                           link it shows: DAVx5 opens with the address, username and password already
                           filled in. <strong>Do not use the phone camera or DAVx5's own scanner</strong>:
                           a camera does not open this kind of link, and DAVx5's own scanner does not read

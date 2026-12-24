@@ -153,7 +153,7 @@ device last synced.
 
 **Add your phone in seconds (Android):** install [DAVx5](https://www.davx5.com/) and
 [Binary Eye](https://f-droid.org/packages/de.markusfisch.android.binaryeye/) (a free QR scanner from
-F-Droid). Open **Settings → Sync Server** in Daynizer, then scan the QR code **with Binary Eye**, and tap
+F-Droid, also on Google Play). Open **Settings → Sync Server** in Daynizer, then scan the QR code **with Binary Eye**, and tap
 the link it shows. DAVx5 opens with the address, username and password filled in. Then add **Tasks.org**
 (or OpenTasks) for the task lists.
 
