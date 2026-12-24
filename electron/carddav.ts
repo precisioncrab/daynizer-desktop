@@ -26,6 +26,7 @@ import {
   keepDirty,
   stillDeleted,
   broughtBackDuringDelete,
+  movedContactStored,
   contactGet
 } from "./db.js";
 import { parseVCard, parseGroupCard, contactToVCard, displayName, ParsedContact } from "./vcard.js";
@@ -594,6 +595,13 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
       // (review 2026-12-24, M3). Then nothing is deleted, here or on the server.
       if (!(stillDeleted("contacts", c.id))) {
         syncLog(`contact delete for "${c.fn}" not sent: it was brought back`);
+        continue;
+      }
+      // Left by a move to another book: wait until the moved card is stored,
+      // so a card the new book refused is never on no server (review
+      // 2026-12-24, S1). The tombstone stays and is tried every sync.
+      if (c.moved_to && !(movedContactStored(c.moved_to, c.address_book_id))) {
+        syncLog(`contact delete for "${c.fn}" waits: its moved copy is not stored yet`);
         continue;
       }
       // When the server listed this UID here in this sync, its listed address is

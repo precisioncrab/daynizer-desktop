@@ -157,6 +157,9 @@ export interface Contact {
   sequence: number;
   created_at: string;
   updated_at: string;
+  /** On a tombstone left by a move to another book: the moved contact's id
+   *  (review 2026-12-24, S1; see movedContactStored). */
+  moved_to?: string | null;
   /** Not a stored column -- decorated onto the row for the UI (see
    *  contactsAllForUi): comma-separated labels this contact inherits from
    *  CardDAV group cards, merged with its own CATEGORIES at display time. */
@@ -372,6 +375,7 @@ function migrate(db: DatabaseSync) {
   // the moved copy, this row id, is stored (Fable review 2026-12-16, finding 3).
   try { db.exec(`ALTER TABLE tasks ADD COLUMN moved_to TEXT`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN moved_to TEXT`); } catch { /* already present */ }
+  try { db.exec(`ALTER TABLE contacts ADD COLUMN moved_to TEXT`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN exdates TEXT NOT NULL DEFAULT '[]'`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN overrides TEXT NOT NULL DEFAULT '[]'`); } catch { /* already present */ }
@@ -1863,6 +1867,14 @@ export function contactUpdate(id: string, patch: Partial<Contact>): Contact {
       merged.carddav_etag = null;
     }
   }
+  // Moved back into a book whose delete for it still waits: take that server
+  // card back (independent review 2026-12-24, M1 and S1).
+  const back = bookChanged ? takeWaitingMove("contacts", id, merged.address_book_id) : null;
+  if (back) {
+    merged.carddav_uid = back.uid;
+    merged.carddav_href = back.href;
+    merged.carddav_etag = back.etag;
+  }
   db.prepare(
     `UPDATE contacts SET address_book_id=?, fn=?, prefix=?, first_name=?, middle_name=?, last_name=?, suffix=?, nickname=?, org=?, title=?, bday=?, anniversary=?, notes=?, categories=?, photo=?, phones=?, emails=?, addresses=?, urls=?, impps=?, related=?, raw_vcard=?, carddav_uid=?, carddav_href=?, carddav_etag=?, deleted=?, dirty=?, sequence=?, updated_at=? WHERE id=?`
   ).run(
@@ -1907,9 +1919,23 @@ export function contactUpdate(id: string, patch: Partial<Contact>): Contact {
 function tombstoneMovedContact(c: Contact): void {
   const now = nowIso();
   getDb().prepare(
-    `INSERT INTO contacts (id, address_book_id, fn, carddav_uid, carddav_href, carddav_etag, deleted, dirty, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`
-  ).run(nanoid(), c.address_book_id, c.fn, c.carddav_uid, c.carddav_href, c.carddav_etag, now, now);
+    `INSERT INTO contacts (id, address_book_id, fn, carddav_uid, carddav_href, carddav_etag, deleted, dirty, created_at, updated_at, moved_to)
+     VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`
+  ).run(nanoid(), c.address_book_id, c.fn, c.carddav_uid, c.carddav_href, c.carddav_etag, now, now, c.id);
+}
+
+/** movedCopyStored for contacts: the delete a move to another book left waits
+ *  until the moved card is stored (it has a server UID when its book is
+ *  linked), so a card the new book's server refused is never on no server at
+ *  all (independent review 2026-12-24, S1). */
+export function movedContactStored(movedTo: string, ownBookId: string): boolean {
+  const r = getDb()
+    .prepare(`SELECT c.deleted AS deleted, c.carddav_uid AS uid, c.address_book_id AS book, b.carddav_account_id AS account, b.carddav_addressbook_url AS url FROM contacts c LEFT JOIN address_books b ON b.id = c.address_book_id WHERE c.id = ?`)
+    .get(movedTo) as { deleted: number; uid: string | null; book: string; account: string | null; url: string | null } | undefined;
+  if (!r || r.deleted) return true;
+  if (r.book === ownBookId) return true;
+  if (!r.account || !r.url) return true;
+  return !!r.uid;
 }
 
 export function contactDelete(id: string, hard = false) {
