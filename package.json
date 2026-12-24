@@ -17,11 +17,12 @@
     "package": "npm run build && electron-builder",
     "package:exp": "npm run build && electron-builder --publish never -c.appId=com.precisioncrab.daynizer.experimental -c.productName=\"Daynizer (Experimental)\" -c.win.artifactName=Daynizer-Experimental-Setup-${version}.${ext} -c.win.icon=build/icon-exp.ico",
     "build:addon": "node thunderbird-addon/build.mjs",
-    "package:addon": "npm run build:addon && node scripts/package-addon-xpi.mjs",
+    "package:addon": "npm run build:addon && node scripts/package-addon-xpi.mjs --out-dir release/addon",
     "build:addon:listed": "node thunderbird-addon/build.mjs --mode listed",
-    "package:addon:listed": "npm run build:addon:listed && node scripts/package-addon-xpi.mjs --listed",
-    "package:addon:test": "node thunderbird-addon/build.mjs --mode listed-test && node scripts/package-addon-xpi.mjs --listed --test",
-    "package:addon:source": "node scripts/make-addon-source-zip.mjs"
+    "package:addon:listed": "npm run build:addon:listed && node scripts/package-addon-xpi.mjs --listed --out-dir release/addon",
+    "package:addon:test": "node thunderbird-addon/build.mjs --mode listed-test && node scripts/package-addon-xpi.mjs --listed --test --out-dir \"~/Test Builds/Daynizer\"",
+    "package:addon:source": "node scripts/make-addon-source-zip.mjs",
+    "lint:addon": "node scripts/lint-addon.mjs"
   },
   "dependencies": {
     "@event-calendar/core": "^5.18.1",

@@ -3,7 +3,8 @@ dist
 dist-electron
 dist-addon
 dist-addon-listed
-# ATN build staging (npm run package:addon:source)
+# Old ATN build staging. Since 2026-12-24 npm run package:addon:source works in a
+# temporary folder and writes to ../ATN uploads/<version>/ instead.
 addon-release
 release
 *.db
@@ -13,7 +14,9 @@ release
 
 thunderbird-addon/
 
-# Packaged add-on produced by `npm run package:addon`
+# Packaged add-on files. Since 2026-12-24 the scripts write them outside the repo
+# (ATN uploads, ~/Test Builds/Daynizer) or into release/addon/; these lines keep
+# older loose copies out of git.
 *.xpi
 *.zip
 
@@ -23,6 +26,6 @@ server/build
 server/dist*
 __pycache__/
 
-# webext-linter output
+# webext-linter output (npm run lint:addon now runs it in a temporary folder)
 sca-review-*/
 xpi-review-*/
