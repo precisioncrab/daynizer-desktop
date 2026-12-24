@@ -25,8 +25,8 @@
   To make syncing faster, 0.9.5 saves the add-on's data to disk at most every 10 seconds while a sync
   runs, and that also held back the tasks, events and contacts you added or changed meanwhile. Closing
   Thunderbird during a long sync (a big address book can take minutes) could lose them. Now every
-  change you make is saved at once, sync or not; only the sync's own writes are still saved in
-  batches.
+  change you make is saved at once, sync or not, and a save that fails (a full disk) shows an error
+  instead of looking saved; only the sync's own writes are still saved in batches.
 - **Fixed: Merge multiple could call two contacts identical when only their labels differed.** Cards
   from Apple devices tie a label (Work, Home) to its phone number or address. Two cards with the same
   numbers but the labels the other way round started checked as identical, and merging deleted one of

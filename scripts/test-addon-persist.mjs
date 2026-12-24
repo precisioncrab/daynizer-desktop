@@ -26,6 +26,7 @@ globalThis.fetch = (url, init) =>
   String(url) === WASM_URL ? Promise.resolve(new Response(wasm, { status: 200, headers: { "Content-Type": "application/wasm" } })) : realFetch(url, init);
 const idbData = new Map();
 let saves = 0;
+let failPuts = false;
 function idbRequest(fn) {
   const req = {};
   queueMicrotask(() => { try { req.result = fn(); req.onsuccess?.(); } catch (e) { req.error = e; req.onerror?.(); } });
@@ -37,7 +38,10 @@ globalThis.indexedDB = {
       objectStoreNames: { contains: () => true },
       createObjectStore() {},
       transaction() {
-        const tx = { objectStore: () => ({ get: (k) => idbRequest(() => idbData.get(k)), put: (v, k) => { idbData.set(k, v); saves++; queueMicrotask(() => tx.oncomplete?.()); return {}; } }) };
+        const tx = { objectStore: () => ({ get: (k) => idbRequest(() => idbData.get(k)), put: (v, k) => {
+          if (failPuts) { tx.error = new Error("QuotaExceededError (test: disk full)"); queueMicrotask(() => tx.onerror?.()); return {}; }
+          idbData.set(k, v); saves++; queueMicrotask(() => tx.oncomplete?.()); return {};
+        } }) };
         return tx;
       }
     };
@@ -133,6 +137,19 @@ try {
 
   // Thunderbird closes now: only what is on disk comes back on the next start.
   check(JSON.stringify(savedTitles()) === JSON.stringify(["Added during the sync", "Edited during the sync"]), `closing Thunderbird before the sync ends loses nothing (${JSON.stringify(savedTitles())})`);
+  // Fix review B: a save that fails after a change during a sync is reported
+  // to the tab, as it is outside a sync, and the change is saved at the next try.
+  failPuts = true;
+  let failed = "";
+  try {
+    await send("tasks:create", { list_id: list.id, title: "Disk was full" });
+  } catch (e) {
+    failed = String(e?.message || e);
+  }
+  failPuts = false;
+  check(/QuotaExceeded/.test(failed), `a failed save during a sync is reported to the tab (${failed || "it said saved"})`);
+  await send("tasks:create", { list_id: list.id, title: "After the disk had room" });
+  check(savedTitles().includes("Disk was full") && savedTitles().includes("After the disk had room"), `the next change saves both (${JSON.stringify(savedTitles())})`);
   endSync();
   await sync;
 } catch (e) {
