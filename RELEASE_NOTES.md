@@ -58,7 +58,8 @@
 - **Fixed (Thunderbird add-on): a new task could be made twice after a pause.** When Thunderbird had
   put Daynizer's background to sleep, the tab sent a change again if the first try went unanswered,
   even when the background had already made it. Now only reads and Sync are sent again; a change is
-  sent once, after the background is awake.
+  sent once, after the background is awake. If the background stops answering in the middle of a
+  change, the tab now says the change may not have been saved.
 - **Fixed (Thunderbird add-on): connecting one calendar twice at once made two lists.** Two connects
   of the same calendar or address book at the same moment (a double click, or Copy to... while
   Settings connects) both found nothing linked yet and both made a list, so every task showed twice.

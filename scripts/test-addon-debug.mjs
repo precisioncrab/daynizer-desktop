@@ -75,6 +75,7 @@ const runtime = new Proxy({
 globalThis.browser = new Proxy({ runtime }, { get: (t, p) => (p in t ? t[p] : stub(String(p))) });
 globalThis.messenger = globalThis.browser;
 globalThis.window = globalThis;
+globalThis.addEventListener ??= () => {}; // the tab's page listeners (api-shim.ts)
 let reloads = 0;
 globalThis.location = { reload: () => { reloads++; } };
 

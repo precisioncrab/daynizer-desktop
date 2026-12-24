@@ -40,6 +40,11 @@ const stub = new Proxy(() => {}, { get: (_t, p) => (p === "then" ? undefined : s
 globalThis.browser = new Proxy({ runtime }, { get: (t, p) => (p in t ? t[p] : stub) });
 globalThis.messenger = globalThis.browser;
 globalThis.window = globalThis;
+// The tab's page-level listeners and alert(), recorded.
+const pageListeners = {};
+globalThis.addEventListener = (type, fn) => { (pageListeners[type] ||= []).push(fn); };
+const alerts = [];
+globalThis.alert = (m) => { alerts.push(String(m)); };
 globalThis.document = stub;
 globalThis.location = { reload() {} };
 
@@ -91,6 +96,20 @@ try {
   rows = null;
   try { rows = await api.tasks.all(); } catch (e) { rows = String(e?.message || e); }
   check(Array.isArray(rows) && handled.get("tasks:all") === 2, "a lost answer to a read: sent again");
+
+  // 5. The "may or may not have been saved" error reaches the user: callers
+  //    don't catch it, so the tab shows it when it goes unhandled (independent
+  //    review 2026-12-24, S3). Other unhandled errors are left as they were.
+  handled.clear();
+  lostAfter = "tasks:update";
+  let lost = null;
+  try { await api.tasks.update("t1", { title: "x" }); } catch (e) { lost = e; }
+  const fire = (reason) => { const ev = { reason, preventDefault() { ev.prevented = true; } }; for (const fn of pageListeners.unhandledrejection || []) fn(ev); return ev; };
+  const ev = fire(lost);
+  check(alerts.length === 1 && /may or may not have been saved/.test(alerts[0]), `the tab shows it when nobody catches it (${alerts[0] || "nothing shown"})`);
+  check(ev.prevented === true, "and it isn't also left as an unhandled error");
+  fire(new Error("something else"));
+  check(alerts.length === 1, "another unhandled error shows nothing new");
 } catch (e) {
   failures++;
   console.log("FAIL: crashed:", e?.stack || e);
