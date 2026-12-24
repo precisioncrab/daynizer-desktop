@@ -34,7 +34,7 @@ import {
   mergeRemindersFromRemote,
   accountExists,
   listDetachForeignSyncIdentity,
-  hrefInCollection
+  deleteTargetHref
 } from "./db.js";
 import { taskToVTodo, parseVTodo, newUid, ParsedVTodo, eventToVEvent, parseVEvent, ParsedVEvent, EventOverride } from "./ical.js";
 
@@ -968,14 +968,17 @@ async function syncEvents(client: Client, list: TaskList) {
         }
         const offsets = remindersForOwner("event", local.id).map((r) => r.offset_minutes);
         const { ics } = eventToVEvent(local, undefined, offsets, localExdates(local), localOverrides(local));
-        const href = local.caldav_href || remote?.url || "";
+        // The address the server listed in this sync, not the stored one, which
+        // can name a port the built-in server no longer uses (code review
+        // 2026-12-24, finding 1); recorded so later syncs use it too.
+        const href = remote.url || local.caldav_href || "";
         try {
           const updated = await client.updateCalendarObject({
             calendarObject: { url: href, data: ics, etag: local.caldav_etag || "" }
           });
           assertStored(updated);
           const etag = updated.headers?.get?.("etag") || null;
-          eventUpdate(local.id, { caldav_etag: etag || local.caldav_etag } as Partial<CalendarEvent>);
+          eventUpdate(local.id, { caldav_href: href, caldav_etag: etag || local.caldav_etag } as Partial<CalendarEvent>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, title: local.title });
           syncLog(`pushed update event "${local.title}" (${local.caldav_uid})${etag ? "" : ", no etag in response"}`);
           pushed++;
@@ -1015,7 +1018,11 @@ async function syncEvents(client: Client, list: TaskList) {
       }
       // A delete for an item outside this calendar (left from before the list was
       // linked here) is never sent: drop only this row (Fable review 2026-12-16, finding 2).
-      if (!hrefInCollection(e.caldav_href, calendarUrl)) {
+      // When the server listed this UID here in this sync, its listed address is
+      // used, so a stored href in another form (the built-in server moved to
+      // another port) still deletes it (code review 2026-12-24, finding 1).
+      const eTarget = deleteTargetHref(e.caldav_href, calendarUrl, remoteByUid.get(e.caldav_uid!)?.url);
+      if (!eTarget) {
         syncLog(`event delete for "${e.title}" not sent: its server copy is not in this calendar`);
         eventDelete(e.id, true);
         continue;
@@ -1026,14 +1033,14 @@ async function syncEvents(client: Client, list: TaskList) {
       let gone = false;
       try {
         let res: any = await client.deleteCalendarObject({
-          calendarObject: { url: e.caldav_href || "", etag: e.caldav_etag || "" }
+          calendarObject: { url: eTarget, etag: e.caldav_etag || "" }
         });
         // 412: the server copy changed since our last pull (e.g. edited on a phone).
         // The pull skips deleted rows, so this stale etag would fail every sync
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
         if (res?.status === 412) {
           syncLog(`delete got 412 for "${e.title}" ({e.caldav_uid}), retrying without etag`);
-          res = await client.deleteCalendarObject({ calendarObject: { url: e.caldav_href || "", etag: "" } });
+          res = await client.deleteCalendarObject({ calendarObject: { url: eTarget, etag: "" } });
         }
         gone = res?.ok === true || isNotFound(res?.status);
         if (!gone) {
@@ -1341,7 +1348,10 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
         }
         const offsets = remindersForOwner("task", local.id).map((r) => r.offset_minutes);
         const { ics } = taskToVTodo(local, undefined, offsets, parentUidFor(local));
-        const href = local.caldav_href || remote?.url || "";
+        // The address the server listed in this sync, not the stored one, which
+        // can name a port the built-in server no longer uses (code review
+        // 2026-12-24, finding 1); recorded so later syncs use it too.
+        const href = remote.url || local.caldav_href || "";
         try {
           const updated = await client.updateCalendarObject({
             calendarObject: {
@@ -1353,6 +1363,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
           assertStored(updated);
           const etag = updated.headers?.get?.("etag") || null;
           taskUpdate(local.id, {
+            caldav_href: href,
             caldav_etag: etag || local.caldav_etag
           } as Partial<Task>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, title: local.title });
@@ -1398,7 +1409,11 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       }
       // A delete for an item outside this calendar (left from before the list was
       // linked here) is never sent: drop only this row (Fable review 2026-12-16, finding 2).
-      if (!hrefInCollection(t.caldav_href, calendarUrl)) {
+      // When the server listed this UID here in this sync, its listed address is
+      // used, so a stored href in another form (the built-in server moved to
+      // another port) still deletes it (code review 2026-12-24, finding 1).
+      const target = deleteTargetHref(t.caldav_href, calendarUrl, remoteByUid.get(t.caldav_uid!)?.url);
+      if (!target) {
         syncLog(`task delete for "${t.title}" not sent: its server copy is not in this calendar`);
         taskDelete(t.id, true);
         continue;
@@ -1414,14 +1429,14 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       let gone = false;
       try {
         let res: any = await client.deleteCalendarObject({
-          calendarObject: { url: t.caldav_href || "", etag: t.caldav_etag || "" }
+          calendarObject: { url: target, etag: t.caldav_etag || "" }
         });
         // 412: the server copy changed since our last pull (e.g. edited on a phone).
         // The pull skips deleted rows, so this stale etag would fail every sync
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
         if (res?.status === 412) {
           syncLog(`delete got 412 for "${t.title}" ({t.caldav_uid}), retrying without etag`);
-          res = await client.deleteCalendarObject({ calendarObject: { url: t.caldav_href || "", etag: "" } });
+          res = await client.deleteCalendarObject({ calendarObject: { url: target, etag: "" } });
         }
         gone = res?.ok === true || isNotFound(res?.status);
         if (!gone) {

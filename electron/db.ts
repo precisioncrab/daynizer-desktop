@@ -623,6 +623,19 @@ export function hrefInCollection(href: string | null | undefined, collectionUrl:
   return davUrlKey(href).startsWith(coll + "/");
 }
 
+/** Where a pending delete for a server item goes, or null when it must not be
+ *  sent. `listedUrl` is the address this sync's own listing of the collection
+ *  gave for the item's UID: when there is one, the item is proven to be in this
+ *  collection and that address is used, so a stored href that differs only in
+ *  form still deletes the item (the built-in server moved to another port, or
+ *  the server encodes the path differently). Without a listing the stored href
+ *  is used only when it is inside the collection (Fable review 2026-12-16,
+ *  finding 2; code review 2026-12-24, finding 1). */
+export function deleteTargetHref(href: string | null | undefined, collectionUrl: string | null | undefined, listedUrl: string | null | undefined): string | null {
+  if (listedUrl) return listedUrl;
+  return hrefInCollection(href, collectionUrl) ? (href as string) : null;
+}
+
 /** Before a list is linked to a calendar: tasks and events whose server copy
  *  lives in a different calendar lose their sync identity (uid, href, etag) and
  *  are marked dirty, so the next sync uploads them to the new calendar. Without

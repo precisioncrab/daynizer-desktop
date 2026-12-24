@@ -12,6 +12,14 @@
   read it. Settings > Sync Server, the standalone server's pairing page and the README now say to scan
   it with Binary Eye (a free QR scanner, on F-Droid and Google Play), which hands the link to DAVx5
   with the address, username and password filled in.
+- **Fixed: a deleted task, event or contact could come back.** When the address Daynizer had stored
+  for an item differed in form from its calendar's or address book's address (most often after the
+  built-in sync server started on another port because the usual one was busy), the delete was
+  dropped here and never sent, and the next sync brought the item back from the server. Now the
+  delete goes to the address the server itself lists for the item in that sync, in the desktop app
+  and the Thunderbird add-on. The same goes for edits, which were sent to the old address and failed
+  on every sync. A delete for an item that is not in that calendar or address book is still never
+  sent.
 
 Daynizer v0.9.5
 

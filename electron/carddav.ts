@@ -20,7 +20,7 @@ import {
   contactGroupsPruneMissing,
   accountExists,
   getDb,
-  hrefInCollection
+  deleteTargetHref
 } from "./db.js";
 import { parseVCard, parseGroupCard, contactToVCard, displayName, ParsedContact } from "./vcard.js";
 // Reuse the CalDAV account plumbing: same server credentials + logging.
@@ -523,12 +523,15 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
           continue;
         }
         const { vcf } = contactToVCard(contactToParsed(local), local.raw_vcard);
-        const href = local.carddav_href || remote?.url || "";
+        // The address the server listed in this sync, not the stored one, which
+        // can name a port the built-in server no longer uses (code review
+        // 2026-12-24, finding 1); recorded so later syncs use it too.
+        const href = remote.url || local.carddav_href || "";
         try {
           const resp = await client.updateVCard({ vCard: { url: href, data: vcf, etag: local.carddav_etag || "" } });
           assertStored(resp);
           const etag = resp.headers?.get?.("etag") || null;
-          contactUpdate(local.id, { carddav_etag: etag || local.carddav_etag, raw_vcard: vcf } as Partial<Contact>);
+          contactUpdate(local.id, { carddav_href: href, carddav_etag: etag || local.carddav_etag, raw_vcard: vcf } as Partial<Contact>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, name: local.fn });
           syncLog(`pushed update contact "${local.fn}" (${local.carddav_uid})${etag ? "" : ", no etag in response"}`);
           result.pushed++;
@@ -566,7 +569,11 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
       }
       // A delete for an item outside this address book (left from before the book was
       // linked here) is never sent: drop only this row (Fable review 2026-12-16, finding 2).
-      if (!hrefInCollection(c.carddav_href, url)) {
+      // When the server listed this UID here in this sync, its listed address is
+      // used, so a stored href in another form (the built-in server moved to
+      // another port) still deletes it (code review 2026-12-24, finding 1).
+      const target = deleteTargetHref(c.carddav_href, url, remoteByUid.get(c.carddav_uid!)?.url);
+      if (!target) {
         syncLog(`contact delete for "${c.fn}" not sent: its server copy is not in this address book`);
         contactDelete(c.id, true);
         continue;
@@ -576,13 +583,13 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
       // tombstone anyway and the next pull brought the contact back.
       let gone = false;
       try {
-        let res: any = await client.deleteVCard({ vCard: { url: c.carddav_href || "", etag: c.carddav_etag || "" } });
+        let res: any = await client.deleteVCard({ vCard: { url: target, etag: c.carddav_etag || "" } });
         // 412: the server copy changed since our last pull (e.g. edited on a phone).
         // The pull skips deleted rows, so this stale etag would fail every sync
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
         if (res?.status === 412) {
           syncLog(`contact delete got 412 for "${c.fn}", retrying without etag`);
-          res = await client.deleteVCard({ vCard: { url: c.carddav_href || "", etag: "" } });
+          res = await client.deleteVCard({ vCard: { url: target, etag: "" } });
         }
         gone = res?.ok === true || res?.status === 404 || res?.status === 410;
         if (!gone) syncLog(`contact delete kept pending for "${c.fn}": HTTP ${res?.status ?? "?"}`);
