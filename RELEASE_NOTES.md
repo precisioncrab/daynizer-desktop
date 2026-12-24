@@ -35,6 +35,11 @@
   `daynizerDebug.setTrialStart()` and `pretendFree()`, and the messages behind them, are no longer in
   the build on Thunderbird Add-ons, so the 30-day trial can't be restarted from the console. Test
   builds (`npm run package:addon:test`) keep them.
+- **Standalone server kit: the private key and the password file are private.** `make-cert.sh` run
+  without root made the server's private key readable by every account on the box, and `add-user.sh`
+  did the same with `config/users`. Now `make-cert.sh` asks to be run with `sudo` and writes nothing
+  otherwise, and `config/users` is readable only by its owner and Radicale. A box set up before:
+  the README's "Set up before 2026-12-24?" line has the four commands that fix it.
 
 Daynizer v0.9.5
 
