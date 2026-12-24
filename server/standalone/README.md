@@ -41,7 +41,7 @@ group, prefix the `docker` commands and `sh add-user.sh` (which runs Docker itse
 1. **Make the certificate**, with the box's LAN IP (add a host name after it if you use one):
 
    ```
-   sh make-cert.sh 192.168.1.20
+   sudo sh make-cert.sh 192.168.1.20
    ```
 
    Run it with `sudo` (or as root): the key then belongs to Radicale's own user and no other account

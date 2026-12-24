@@ -1,8 +1,8 @@
 #!/bin/sh
 # Make the 10-year self-signed certificate Radicale serves https with.
 #
-#   ./make-cert.sh 192.168.1.20          (the box's LAN IP; more IPs or names may follow)
-#   ./make-cert.sh 192.168.1.20 pi.lan
+#   sudo sh make-cert.sh 192.168.1.20          (the box's LAN IP; more IPs or names may follow)
+#   sudo sh make-cert.sh 192.168.1.20 pi.lan
 #
 # Writes config/cert.pem and config/key.pem and prints the SHA-256 fingerprint,
 # which clients show when they ask you to trust the certificate. Needs openssl
@@ -12,7 +12,7 @@ set -eu
 cd "$(dirname "$0")"
 
 if [ $# -lt 1 ]; then
-  echo "Usage: ./make-cert.sh <box-ip> [more IPs or host names]"
+  echo "Usage: sudo sh make-cert.sh <box-ip> [more IPs or host names]"
   exit 2
 fi
 # The key must stay private and still be readable by Radicale (uid 2999 inside
