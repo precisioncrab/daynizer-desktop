@@ -313,10 +313,25 @@ export function contactSaveVCard(id: string, vcf: string): Contact {
   return contactUpdate(id, { ...parsedToFields(p), raw_vcard: vcf });
 }
 
-/** A new contact from a whole vCard, in this address book. */
+/** A new contact from a whole vCard, in this address book. A card whose UID is
+ *  that of a contact deleted here whose server delete hasn't gone out yet (what
+ *  the clean-up tools' Undo makes again) brings that contact back instead: same
+ *  id, same server copy, the card saved onto it as an edit. A new contact there
+ *  left the old one to delete the server's card at the next sync while the new
+ *  one was refused, then sent under another name (Fable review 2026-12-16). */
 export function contactCreateFromVCard(bookId: string, vcf: string): Contact {
   const p = parseVCard(vcf);
   if (!p) throw new Error("That isn't a vCard Daynizer can read.");
+  const gone = p.uid
+    ? (getDb()
+        .prepare(
+          `SELECT id FROM contacts c WHERE address_book_id = ? AND carddav_uid = ? AND deleted = 1 AND carddav_href IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM contacts l WHERE l.address_book_id = c.address_book_id AND l.carddav_uid = c.carddav_uid AND l.deleted = 0)
+           ORDER BY updated_at DESC LIMIT 1`
+        )
+        .get(bookId, p.uid) as { id: string } | undefined)
+    : undefined;
+  if (gone) return contactUpdate(gone.id, { ...parsedToFields(p), raw_vcard: vcf, deleted: 0 } as Partial<Contact>);
   return contactCreate({ address_book_id: bookId, ...parsedToFields(p), raw_vcard: vcf });
 }
 

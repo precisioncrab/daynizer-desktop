@@ -60,6 +60,11 @@
   of the same calendar or address book at the same moment (a double click, or Copy to... while
   Settings connects) both found nothing linked yet and both made a list, so every task showed twice.
   Now they take turns and the second reuses the first's list.
+- **Fixed: Undo of a contact the clean-up tools deleted.** Undo made a new contact from the old card,
+  so the next sync deleted the contact on the server and the server refused the new one; one sync
+  later it came back under another name, on every device. Now Undo brings the deleted contact itself
+  back, before or after a sync, as long as the delete hasn't reached the server yet. Desktop app and
+  Thunderbird add-on.
 - **Standalone server kit: the private key and the password file are private.** `make-cert.sh` run
   without root made the server's private key readable by every account on the box, and `add-user.sh`
   did the same with `config/users`. Now `make-cert.sh` asks to be run with `sudo` and writes nothing
