@@ -7,6 +7,11 @@
 - **Fixed: a failed save of the clean-up history could leave the Contacts tab stuck.** The progress bar
   stayed and every clean-up button stayed greyed out until Daynizer was restarted. Now the tab always
   recovers, and a message says when the history couldn't be saved in full.
+- **Pairing a phone: scan the QR code with Binary Eye.** The sync server's pairing QR code holds a
+  `caldavs://` link. A phone camera does not open that kind of link, and DAVx5's own scanner does not
+  read it. Settings > Sync Server, the standalone server's pairing page and the README now say to scan
+  it with Binary Eye (a free QR scanner, on F-Droid and Google Play), which hands the link to DAVx5
+  with the address, username and password filled in.
 
 Daynizer v0.9.5
 
