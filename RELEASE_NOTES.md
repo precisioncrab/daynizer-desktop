@@ -65,8 +65,9 @@
 - **Fixed: Undo of a contact the clean-up tools deleted.** Undo made a new contact from the old card,
   so the next sync deleted the contact on the server and the server refused the new one; one sync
   later it came back under another name, on every device. Now Undo brings the deleted contact itself
-  back, before or after a sync, as long as the delete hasn't reached the server yet. Desktop app and
-  Thunderbird add-on.
+  back, before or after a sync, as long as the delete hasn't reached the server yet; an Undo clicked
+  while a sync is sending deletes keeps what it brought back, here and on the server (the same for
+  Undo of a deleted task or event). Desktop app and Thunderbird add-on.
 - **Fixed: Repair duplicates could drop an edit not yet sent.** Of two copies of one contact in an
   address book it kept the one edited most often, even when the other held a change still waiting
   for the sync. Now a copy with a waiting change is kept first. Desktop app and Thunderbird add-on.

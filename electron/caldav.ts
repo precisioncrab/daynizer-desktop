@@ -38,6 +38,8 @@ import {
   sharesServerItem,
   uploadPatch,
   keepDirty,
+  stillDeleted,
+  broughtBackDuringDelete,
   movedCopyStored,
   eventGet
 } from "./db.js";
@@ -1023,6 +1025,12 @@ async function syncEvents(client: Client, list: TaskList) {
       .prepare(`SELECT * FROM events WHERE list_id = ? AND deleted = 1 AND caldav_uid IS NOT NULL`)
       .all(list.id) as unknown as CalendarEvent[];
     for (const e of deletedWithRemote) {
+      // Read again: Undo may have brought it back since the list above was read
+      // (review 2026-12-24, M3). Then nothing is deleted, here or on the server.
+      if (!(stillDeleted("events", e.id))) {
+        syncLog(`event delete for "${e.title}" not sent: it was brought back`);
+        continue;
+      }
       // Left by a move (Merge into, or moved to another list): wait until the
       // moved copy is stored, so the item is never only gone (Fable review
       // 2026-12-16, finding 3). The tombstone stays and is tried every sync.
@@ -1060,7 +1068,7 @@ async function syncEvents(client: Client, list: TaskList) {
         // The pull skips deleted rows, so this stale etag would fail every sync
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
         if (res?.status === 412) {
-          syncLog(`delete got 412 for "${e.title}" ({e.caldav_uid}), retrying without etag`);
+          syncLog(`delete got 412 for "${e.title}" (${e.caldav_uid}), retrying without etag`);
           res = await client.deleteCalendarObject({ calendarObject: { url: eTarget, etag: "" } });
         }
         gone = res?.ok === true || isNotFound(res?.status);
@@ -1070,7 +1078,9 @@ async function syncEvents(client: Client, list: TaskList) {
       } catch (err: any) {
         syncLog(`event delete FAILED for "${e.title}": ${err?.message || err}`);
       }
-      if (gone) eventDelete(e.id, true);
+      // Brought back while its DELETE was on its way: keep it, and send it again.
+      if (gone && (broughtBackDuringDelete("events", e.id))) syncLog(`event "${e.title}" was brought back during its delete: it is sent again next sync`);
+      else if (gone) eventDelete(e.id, true);
     }
 
     eventsPruneMissing(list.id, remoteUids);
@@ -1430,6 +1440,12 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       .prepare(`SELECT * FROM tasks WHERE list_id = ? AND deleted = 1 AND caldav_uid IS NOT NULL`)
       .all(list.id) as unknown as Task[];
     for (const t of deletedWithRemote) {
+      // Read again: Undo may have brought it back since the list above was read
+      // (review 2026-12-24, M3). Then nothing is deleted, here or on the server.
+      if (!(stillDeleted("tasks", t.id))) {
+        syncLog(`task delete for "${t.title}" not sent: it was brought back`);
+        continue;
+      }
       // Left by a move (Merge into, or moved to another list): wait until the
       // moved copy is stored, so the item is never only gone (Fable review
       // 2026-12-16, finding 3). The tombstone stays and is tried every sync.
@@ -1472,7 +1488,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
         // The pull skips deleted rows, so this stale etag would fail every sync
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
         if (res?.status === 412) {
-          syncLog(`delete got 412 for "${t.title}" ({t.caldav_uid}), retrying without etag`);
+          syncLog(`delete got 412 for "${t.title}" (${t.caldav_uid}), retrying without etag`);
           res = await client.deleteCalendarObject({ calendarObject: { url: target, etag: "" } });
         }
         gone = res?.ok === true || isNotFound(res?.status);
@@ -1485,7 +1501,9 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
         result.errors.push(`Delete failed for "${t.title}": ${err?.message || err}, will retry next sync`);
         syncLog(`task delete threw for "${t.title}" (${t.caldav_uid}): ${err?.message || err}`);
       }
-      if (gone) taskDelete(t.id, true);
+      // Brought back while its DELETE was on its way: keep it, and send it again.
+      if (gone && (broughtBackDuringDelete("tasks", t.id))) syncLog(`task "${t.title}" was brought back during its delete: it is sent again next sync`);
+      else if (gone) taskDelete(t.id, true);
     }
   } catch (err: any) {
     syncLog(`sync FAILED for list "${list.name}": ${err?.message || err}`);

@@ -24,6 +24,8 @@ import {
   sharesServerItem,
   uploadPatch,
   keepDirty,
+  stillDeleted,
+  broughtBackDuringDelete,
   contactGet
 } from "./db.js";
 import { parseVCard, parseGroupCard, contactToVCard, displayName, ParsedContact } from "./vcard.js";
@@ -588,6 +590,12 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
       .prepare(`SELECT * FROM contacts WHERE address_book_id = ? AND deleted = 1 AND carddav_uid IS NOT NULL`)
       .all(book.id) as unknown as Contact[];
     for (const c of deletedWithRemote) {
+      // Read again: Undo may have brought it back since the list above was read
+      // (review 2026-12-24, M3). Then nothing is deleted, here or on the server.
+      if (!(stillDeleted("contacts", c.id))) {
+        syncLog(`contact delete for "${c.fn}" not sent: it was brought back`);
+        continue;
+      }
       // When the server listed this UID here in this sync, its listed address is
       // used, so a stored href in another form (the built-in server moved to
       // another port) still deletes it (code review 2026-12-24, finding 1).
@@ -624,7 +632,9 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
       } catch (err: any) {
         syncLog(`contact delete FAILED for "${c.fn}": ${err?.message || err}`);
       }
-      if (gone) contactDelete(c.id, true);
+      // Brought back while its DELETE was on its way: keep it, and send it again.
+      if (gone && (broughtBackDuringDelete("contacts", c.id))) syncLog(`contact "${c.fn}" was brought back during its delete: it is sent again next sync`);
+      else if (gone) contactDelete(c.id, true);
     }
 
     contactsPruneMissing(book.id, remoteUids);

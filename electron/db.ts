@@ -692,6 +692,34 @@ export function uploadPatch<P extends object>(table: "tasks" | "events" | "conta
   return { ...rest, dirty: 1 } as P;
 }
 
+const IDENTITY = {
+  tasks: { href: "caldav_href", etag: "caldav_etag" },
+  events: { href: "caldav_href", etag: "caldav_etag" },
+  contacts: { href: "carddav_href", etag: "carddav_etag" }
+} as const;
+
+/** The delete phase reads its deleted rows once, then works through them with
+ *  a server request each. True while this row is still deleted here; false
+ *  when Undo brought it back since (or it is gone), so its DELETE, or the
+ *  hard delete, is not done (independent review 2026-12-24, M3). */
+export function stillDeleted(table: "tasks" | "events" | "contacts", id: string): boolean {
+  const r = getDb().prepare(`SELECT deleted FROM ${table} WHERE id = ?`).get(id) as { deleted: number } | undefined;
+  return !!r && r.deleted === 1;
+}
+
+/** After a DELETE went through: a row Undo brought back while it was on its
+ *  way keeps its UID but loses its server address and etag and stays waiting,
+ *  so the next sync sends it again ("re-created missing"). True when that
+ *  happened; the caller then doesn't hard-delete it. */
+export function broughtBackDuringDelete(table: "tasks" | "events" | "contacts", id: string): boolean {
+  const db = getDb();
+  const r = db.prepare(`SELECT deleted FROM ${table} WHERE id = ?`).get(id) as { deleted: number } | undefined;
+  if (!r || r.deleted === 1) return false;
+  const c = IDENTITY[table];
+  db.prepare(`UPDATE ${table} SET ${c.href} = NULL, ${c.etag} = NULL, dirty = 1 WHERE id = ?`).run(id);
+  return true;
+}
+
 /** For an etag-only write after an upload: the row keeps its own dirty flag,
  *  so an edit made since the upload is still sent (finding 6). */
 export function keepDirty(table: "tasks" | "events" | "contacts", id: string): { dirty?: 0 | 1 } {
