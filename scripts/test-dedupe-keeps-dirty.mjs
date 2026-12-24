@@ -92,6 +92,15 @@ async function run(label, db, rawDb) {
   await db.dedupeDatabase(false);
   const bobs = rawDb.prepare(`SELECT id FROM contacts WHERE carddav_uid = 'b@test' AND deleted = 0`).all();
   check(bobs.length === 1 && bobs[0].id === c2.id, "two clean copies: the most edited one is kept");
+
+  // Two copies, both with changes not yet sent: one is kept, and the repair
+  // says the other change was dropped (independent review 2026-12-24, minor).
+  const d1 = await db.contactCreate({ address_book_id: book.id, fn: "Cat", carddav_uid: "c@test", dirty: 0 });
+  const d2 = await db.contactCreate({ address_book_id: book.id, fn: "Cat", carddav_uid: "c@test", dirty: 0 });
+  rawDb.prepare(`UPDATE contacts SET dirty = 1, sequence = 3 WHERE id = ?`).run(d1.id);
+  rawDb.prepare(`UPDATE contacts SET dirty = 1, sequence = 2 WHERE id = ?`).run(d2.id);
+  const s2 = await db.dedupeDatabase(false);
+  check(s2.details.some((l) => /Cat.*changes not yet sent/.test(l)), `two copies with unsent changes: the repair says one was dropped (${s2.details.join(" | ")})`);
 }
 
 try {

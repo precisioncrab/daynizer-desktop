@@ -963,9 +963,13 @@ export function dedupeDatabase(dryRun = false): DedupeSummary {
   ).all() as { address_book_id: string; carddav_uid: string; c: number }[];
   for (const d of dupRows) {
     const copies = db.prepare(
-      `SELECT id FROM contacts WHERE address_book_id = ? AND carddav_uid = ? AND deleted = 0
+      `SELECT id, fn, dirty FROM contacts WHERE address_book_id = ? AND carddav_uid = ? AND deleted = 0
          ORDER BY dirty DESC, sequence DESC, updated_at DESC`
-    ).all(d.address_book_id, d.carddav_uid) as { id: string }[];
+    ).all(d.address_book_id, d.carddav_uid) as { id: string; fn: string; dirty: number }[];
+    // Two copies with edits not yet sent: only the first one's edit is kept.
+    // Say so, instead of dropping the other without a word (review 2026-12-24).
+    const dirtyDropped = copies.slice(1).filter((c) => c.dirty).length;
+    if (dirtyDropped > 0) summary.details.push(`"${copies[0].fn}": ${dirtyDropped + 1} copies had changes not yet sent; kept the most edited one, the other change${dirtyDropped === 1 ? " was" : "s were"} dropped.`);
     for (const c of copies.slice(1)) {
       db.prepare(`DELETE FROM contacts WHERE id = ?`).run(c.id);
       summary.contactsRemoved++;
