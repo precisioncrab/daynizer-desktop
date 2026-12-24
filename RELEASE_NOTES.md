@@ -36,6 +36,13 @@
   `daynizerDebug.setTrialStart()` and `pretendFree()`, and the messages behind them, are no longer in
   the build on Thunderbird Add-ons, so the 30-day trial can't be restarted from the console. Test
   builds (`npm run package:addon:test`) keep them.
+- **Fixed: an edit made while a sync was sending that item could be lost.** If you changed a task,
+  event or contact while a sync was uploading it, the sync recorded the upload as done and the newer
+  change was never sent (the server and your other devices kept the older text). The same could
+  happen when a sync brought in a change from another device while you were editing the item here.
+  Now the change made meanwhile waits for the next sync and is sent then; when both sides changed,
+  the usual rule applies (the server's version, and yours kept as a "conflicted copy"). Desktop app
+  and Thunderbird add-on.
 - **Standalone server kit: the private key and the password file are private.** `make-cert.sh` run
   without root made the server's private key readable by every account on the box, and `add-user.sh`
   did the same with `config/users`. Now `make-cert.sh` asks to be run with `sudo` and writes nothing

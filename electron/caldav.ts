@@ -35,7 +35,10 @@ import {
   accountExists,
   listDetachForeignSyncIdentity,
   deleteTargetHref,
-  sharesServerItem
+  sharesServerItem,
+  uploadPatch,
+  keepDirty,
+  eventGet
 } from "./db.js";
 import { taskToVTodo, parseVTodo, newUid, ParsedVTodo, eventToVEvent, parseVEvent, ParsedVEvent, EventOverride } from "./ical.js";
 
@@ -810,7 +813,12 @@ async function syncEvents(client: Client, list: TaskList) {
     for (const [uid, remote] of remoteByUid) {
       if ((evPullIdx++ % 20) === 0) await yieldTick();
       const parsed = remote.parsed;
-      const local = localByUid.get(uid);
+      // Read the row again: the user may have edited it since the list above was
+      // read (the sync lets the app answer between items), and an overwrite must
+      // see that edit (Fable review 2026-12-16, finding 6). Gone meanwhile: skip it.
+      const seen = localByUid.get(uid);
+      const local = seen ? eventGet(seen.id) : undefined;
+      if (seen && !local) continue;
       // Recurring events flow through the same etag/dirty/conflict path as
       // non-recurring ones (below), so local per-occurrence edits (exdates /
       // overrides) survive a pull instead of being clobbered by the server copy.
@@ -913,7 +921,7 @@ async function syncEvents(client: Client, list: TaskList) {
           assertStored(created);
           const href = created.url || `${calendarUrl}${filename}`;
           const etag = created.headers?.get?.("etag") || null;
-          eventUpdate(local.id, { caldav_uid: uid, caldav_href: href, caldav_etag: etag } as Partial<CalendarEvent>);
+          eventUpdate(local.id, uploadPatch("events", local, { caldav_uid: uid, caldav_href: href, caldav_etag: etag }) as Partial<CalendarEvent>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, title: local.title });
           // remoteUids was captured before this push, so it doesn't include
           // the object we just created -- without this, eventsPruneMissing
@@ -952,7 +960,7 @@ async function syncEvents(client: Client, list: TaskList) {
             assertStored(created);
             const href = created.url || `${calendarUrl}${filename}`;
             const etag = created.headers?.get?.("etag") || null;
-            eventUpdate(local.id, { caldav_href: href, caldav_etag: etag } as Partial<CalendarEvent>);
+            eventUpdate(local.id, uploadPatch("events", local, { caldav_href: href, caldav_etag: etag }) as Partial<CalendarEvent>);
             if (!etag) needEtagRefresh.push({ id: local.id, href, title: local.title });
             remoteUids.add(local.caldav_uid);
             syncLog(`re-created missing event "${local.title}" (${local.caldav_uid}) to unwedge a dirty edit`);
@@ -979,7 +987,7 @@ async function syncEvents(client: Client, list: TaskList) {
           });
           assertStored(updated);
           const etag = updated.headers?.get?.("etag") || null;
-          eventUpdate(local.id, { caldav_href: href, caldav_etag: etag || local.caldav_etag } as Partial<CalendarEvent>);
+          eventUpdate(local.id, uploadPatch("events", local, { caldav_href: href, caldav_etag: etag || local.caldav_etag }) as Partial<CalendarEvent>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, title: local.title });
           syncLog(`pushed update event "${local.title}" (${local.caldav_uid})${etag ? "" : ", no etag in response"}`);
           pushed++;
@@ -997,7 +1005,7 @@ async function syncEvents(client: Client, list: TaskList) {
         });
         for (const o of needEtagRefresh) {
           const obj = fresh.find((f) => samePath(f.url, o.href));
-          if (obj?.etag) eventUpdate(o.id, { caldav_etag: obj.etag } as Partial<CalendarEvent>);
+          if (obj?.etag) eventUpdate(o.id, { caldav_etag: obj.etag, ...keepDirty("events", o.id) } as Partial<CalendarEvent>);
           syncLog(`etag refresh for event "${o.title}": ${obj?.etag ?? "NOT FOUND"}`);
         }
       } catch (err: any) {
@@ -1133,7 +1141,12 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
     for (const [uid, remote] of remoteByUid) {
       if ((tPullIdx++ % 20) === 0) await yieldTick();
       const parsed = parseVTodo(remote.data)!;
-      const local = localByUid.get(uid);
+      // Read the row again: the user may have edited it since the list above was
+      // read (the sync lets the app answer between items), and an overwrite must
+      // see that edit (Fable review 2026-12-16, finding 6). Gone meanwhile: skip it.
+      const seen = localByUid.get(uid);
+      const local = seen ? taskGet(seen.id) : undefined;
+      if (seen && !local) continue;
       if (local?.deleted) {
         // Deleted locally, not yet pushed -- don't resurrect it. The push-delete
         // phase below removes it from the server this same round.
@@ -1296,11 +1309,11 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
           assertStored(created);
           const href = created.url || `${calendarUrl}${filename}`;
           const etag = created.headers?.get?.("etag") || null;
-          taskUpdate(local.id, {
+          taskUpdate(local.id, uploadPatch("tasks", local, {
             caldav_uid: uid,
             caldav_href: href,
             caldav_etag: etag
-          } as Partial<Task>);
+          }) as Partial<Task>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, title: local.title });
           syncLog(`pushed new "${local.title}" (${uid})${etag ? "" : ", no etag in response"}`);
           result.pushed++;
@@ -1331,7 +1344,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
             assertStored(created);
             const href = created.url || `${calendarUrl}${filename}`;
             const etag = created.headers?.get?.("etag") || null;
-            taskUpdate(local.id, { caldav_href: href, caldav_etag: etag } as Partial<Task>);
+            taskUpdate(local.id, uploadPatch("tasks", local, { caldav_href: href, caldav_etag: etag }) as Partial<Task>);
             if (!etag) needEtagRefresh.push({ id: local.id, href, title: local.title });
             // No uid bookkeeping needed: the task prune runs before this push,
             // so it can't mistake this just-created object for a remote delete.
@@ -1364,10 +1377,10 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
           });
           assertStored(updated);
           const etag = updated.headers?.get?.("etag") || null;
-          taskUpdate(local.id, {
+          taskUpdate(local.id, uploadPatch("tasks", local, {
             caldav_href: href,
             caldav_etag: etag || local.caldav_etag
-          } as Partial<Task>);
+          }) as Partial<Task>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, title: local.title });
           syncLog(`pushed update "${local.title}" (${local.caldav_uid})${etag ? "" : ", no etag in response"}`);
           result.pushed++;
@@ -1387,7 +1400,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
         });
         for (const o of needEtagRefresh) {
           const obj = fresh.find((f) => samePath(f.url, o.href));
-          if (obj?.etag) taskUpdate(o.id, { caldav_etag: obj.etag } as Partial<Task>);
+          if (obj?.etag) taskUpdate(o.id, { caldav_etag: obj.etag, ...keepDirty("tasks", o.id) } as Partial<Task>);
           syncLog(`etag refresh for "${o.title}": ${obj?.etag ?? "NOT FOUND"}`);
         }
       } catch (err: any) {

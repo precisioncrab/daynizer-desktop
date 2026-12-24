@@ -669,6 +669,26 @@ export function sharesServerItem(db: any, table: "contacts" | "tasks" | "events"
   );
 }
 
+/** The patch for a sync write that records an upload of `seen` (the row as it
+ *  was read before the upload). When the row changed after that (the user
+ *  edited it while it was on its way), the edit was not in what was sent: the
+ *  row stays waiting (dirty), so the next sync sends it, and a stored vCard is
+ *  left as the user's. Before, recording the upload marked the row clean and
+ *  the edit was never sent (Fable review 2026-12-16, finding 6). */
+export function uploadPatch<P extends object>(table: "tasks" | "events" | "contacts", seen: { id: string; updated_at: string }, patch: P): P {
+  const now = getDb().prepare(`SELECT updated_at FROM ${table} WHERE id = ?`).get(seen.id) as { updated_at: string } | undefined;
+  if (!now || now.updated_at === seen.updated_at) return patch;
+  const { raw_vcard: _userVCard, ...rest } = patch as any;
+  return { ...rest, dirty: 1 } as P;
+}
+
+/** For an etag-only write after an upload: the row keeps its own dirty flag,
+ *  so an edit made since the upload is still sent (finding 6). */
+export function keepDirty(table: "tasks" | "events" | "contacts", id: string): { dirty?: 0 | 1 } {
+  const now = getDb().prepare(`SELECT dirty FROM ${table} WHERE id = ?`).get(id) as { dirty: 0 | 1 } | undefined;
+  return now ? { dirty: now.dirty } : {};
+}
+
 /** Before a list is linked to a calendar: tasks and events whose server copy
  *  lives in a different calendar lose their sync identity (uid, href, etag) and
  *  are marked dirty, so the next sync uploads them to the new calendar. Without

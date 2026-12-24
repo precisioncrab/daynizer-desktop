@@ -21,7 +21,10 @@ import {
   accountExists,
   getDb,
   deleteTargetHref,
-  sharesServerItem
+  sharesServerItem,
+  uploadPatch,
+  keepDirty,
+  contactGet
 } from "./db.js";
 import { parseVCard, parseGroupCard, contactToVCard, displayName, ParsedContact } from "./vcard.js";
 // Reuse the CalDAV account plumbing: same server credentials + logging.
@@ -430,7 +433,12 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
     for (const [uid, remote] of remoteByUid) {
       if ((pullIdx++ % 20) === 0) await yieldTick();
       const parsed = remote.parsed;
-      const local = localByUid.get(uid);
+      // Read the row again: the user may have edited it since the list above was
+      // read (the sync lets the app answer between items), and an overwrite must
+      // see that edit (Fable review 2026-12-16, finding 6). Gone meanwhile: skip it.
+      const seen = localByUid.get(uid);
+      const local = seen ? contactGet(seen.id) : undefined;
+      if (seen && !local) continue;
       if (local?.deleted) continue;
       if (!local) {
         contactCreate({
@@ -485,7 +493,7 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
           const resp = await client.createVCard({ addressBook: { url } as any, vCardString: vcf, filename });
           assertStored(resp);
           const etag = resp.headers?.get?.("etag") || null;
-          contactUpdate(local.id, { carddav_uid: uid, carddav_href: href, carddav_etag: etag, raw_vcard: vcf } as Partial<Contact>);
+          contactUpdate(local.id, uploadPatch("contacts", local, { carddav_uid: uid, carddav_href: href, carddav_etag: etag, raw_vcard: vcf }) as Partial<Contact>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, name: local.fn });
           remoteUids.add(uid);
           syncLog(`pushed new contact "${local.fn}" (${uid})${etag ? "" : ", no etag in response"}`);
@@ -508,7 +516,7 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
             const resp = await client.createVCard({ addressBook: { url } as any, vCardString: vcf, filename });
             assertStored(resp);
             const etag = resp.headers?.get?.("etag") || null;
-            contactUpdate(local.id, { carddav_href: href, carddav_etag: etag, raw_vcard: vcf } as Partial<Contact>);
+            contactUpdate(local.id, uploadPatch("contacts", local, { carddav_href: href, carddav_etag: etag, raw_vcard: vcf }) as Partial<Contact>);
             if (!etag) needEtagRefresh.push({ id: local.id, href, name: local.fn });
             remoteUids.add(local.carddav_uid);
             syncLog(`re-created missing contact "${local.fn}" (${local.carddav_uid}) to unwedge a dirty edit`);
@@ -532,7 +540,7 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
           const resp = await client.updateVCard({ vCard: { url: href, data: vcf, etag: local.carddav_etag || "" } });
           assertStored(resp);
           const etag = resp.headers?.get?.("etag") || null;
-          contactUpdate(local.id, { carddav_href: href, carddav_etag: etag || local.carddav_etag, raw_vcard: vcf } as Partial<Contact>);
+          contactUpdate(local.id, uploadPatch("contacts", local, { carddav_href: href, carddav_etag: etag || local.carddav_etag, raw_vcard: vcf }) as Partial<Contact>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, name: local.fn });
           syncLog(`pushed update contact "${local.fn}" (${local.carddav_uid})${etag ? "" : ", no etag in response"}`);
           result.pushed++;
@@ -549,7 +557,7 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
         const fresh = await client.fetchVCards({ addressBook: { url } as any, objectUrls: needEtagRefresh.map((o) => o.href) });
         for (const o of needEtagRefresh) {
           const obj = fresh.find((f) => samePath(f.url, o.href));
-          if (obj?.etag) contactUpdate(o.id, { carddav_etag: obj.etag } as Partial<Contact>);
+          if (obj?.etag) contactUpdate(o.id, { carddav_etag: obj.etag, ...keepDirty("contacts", o.id) } as Partial<Contact>);
         }
       } catch (err: any) {
         syncLog(`contact etag refresh failed: ${err?.message || err}`);
