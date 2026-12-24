@@ -34,7 +34,8 @@ import {
   mergeRemindersFromRemote,
   accountExists,
   listDetachForeignSyncIdentity,
-  deleteTargetHref
+  deleteTargetHref,
+  sharesServerItem
 } from "./db.js";
 import { taskToVTodo, parseVTodo, newUid, ParsedVTodo, eventToVEvent, parseVEvent, ParsedVEvent, EventOverride } from "./ical.js";
 
@@ -1010,18 +1011,19 @@ async function syncEvents(client: Client, list: TaskList) {
       .prepare(`SELECT * FROM events WHERE list_id = ? AND deleted = 1 AND caldav_uid IS NOT NULL`)
       .all(list.id) as unknown as CalendarEvent[];
     for (const e of deletedWithRemote) {
-      // Another row here still uses this server item: drop only this row.
-      if (sharesServerItem(db, "events", e.id, list.id, e.caldav_uid, e.caldav_href)) {
+      // When the server listed this UID here in this sync, its listed address is
+      // used, so a stored href in another form (the built-in server moved to
+      // another port) still deletes it (code review 2026-12-24, finding 1).
+      const eTarget = deleteTargetHref(e.caldav_href, calendarUrl, remoteByUid.get(e.caldav_uid!)?.url);
+      // Another row here still uses this server item (by its stored address or
+      // the one the delete would go to): drop only this row.
+      if (sharesServerItem(db, "events", e.id, list.id, e.caldav_uid, [e.caldav_href, eTarget])) {
         syncLog(`event delete for "${e.title}" kept on the server: another copy here still uses it`);
         eventDelete(e.id, true);
         continue;
       }
       // A delete for an item outside this calendar (left from before the list was
       // linked here) is never sent: drop only this row (Fable review 2026-12-16, finding 2).
-      // When the server listed this UID here in this sync, its listed address is
-      // used, so a stored href in another form (the built-in server moved to
-      // another port) still deletes it (code review 2026-12-24, finding 1).
-      const eTarget = deleteTargetHref(e.caldav_href, calendarUrl, remoteByUid.get(e.caldav_uid!)?.url);
       if (!eTarget) {
         syncLog(`event delete for "${e.title}" not sent: its server copy is not in this calendar`);
         eventDelete(e.id, true);
@@ -1401,18 +1403,19 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       .prepare(`SELECT * FROM tasks WHERE list_id = ? AND deleted = 1 AND caldav_uid IS NOT NULL`)
       .all(list.id) as unknown as Task[];
     for (const t of deletedWithRemote) {
-      // Another row here still uses this server item: drop only this row.
-      if (sharesServerItem(db, "tasks", t.id, list.id, t.caldav_uid, t.caldav_href)) {
+      // When the server listed this UID here in this sync, its listed address is
+      // used, so a stored href in another form (the built-in server moved to
+      // another port) still deletes it (code review 2026-12-24, finding 1).
+      const target = deleteTargetHref(t.caldav_href, calendarUrl, remoteByUid.get(t.caldav_uid!)?.url);
+      // Another row here still uses this server item (by its stored address or
+      // the one the delete would go to): drop only this row.
+      if (sharesServerItem(db, "tasks", t.id, list.id, t.caldav_uid, [t.caldav_href, target])) {
         syncLog(`task delete for "${t.title}" kept on the server: another copy here still uses it`);
         taskDelete(t.id, true);
         continue;
       }
       // A delete for an item outside this calendar (left from before the list was
       // linked here) is never sent: drop only this row (Fable review 2026-12-16, finding 2).
-      // When the server listed this UID here in this sync, its listed address is
-      // used, so a stored href in another form (the built-in server moved to
-      // another port) still deletes it (code review 2026-12-24, finding 1).
-      const target = deleteTargetHref(t.caldav_href, calendarUrl, remoteByUid.get(t.caldav_uid!)?.url);
       if (!target) {
         syncLog(`task delete for "${t.title}" not sent: its server copy is not in this calendar`);
         taskDelete(t.id, true);
@@ -1459,22 +1462,6 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
   return result;
 }
 
-/** Whether another live row points at the same server item as row `id`: the
- *  same UID in this address book or list, or the same href anywhere. Then the server item must
- *  NOT be deleted: the other row still uses it, and losing it there too is how
- *  Merge all deleted 289 contacts on 2026-12-16 (an older sync bug had left two
- *  local rows for each card; deleting "the copy" deleted the only server card,
- *  and the next sync pruned the row that was kept). */
-function sharesServerItem(db: any, table: "contacts" | "tasks" | "events", id: string, parentId: string, uid: string | null | undefined, href: string | null | undefined): boolean {
-  const p = table === "contacts" ? "carddav" : "caldav";
-  const parentCol = table === "contacts" ? "address_book_id" : "list_id";
-  const row = db
-    // The same UID in this book or list, or the same server address anywhere
-    // (one server collection connected as two books or lists).
-    .prepare(`SELECT 1 AS x FROM ${table} WHERE deleted = 0 AND id <> ? AND ((${parentCol} = ? AND ${p}_uid IS NOT NULL AND ${p}_uid = ?) OR (${p}_href IS NOT NULL AND ${p}_href = ?)) LIMIT 1`)
-    .get(id, parentId, uid ?? "", href ?? "");
-  return !!row;
-}
 
 /** Throws when the server refused an upload. tsdav's create and update calls
  *  return the HTTP response and do not throw on an error status, so a refused

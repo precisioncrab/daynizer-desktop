@@ -19,7 +19,8 @@
   delete goes to the address the server itself lists for the item in that sync, in the desktop app
   and the Thunderbird add-on. The same goes for edits, which were sent to the old address and failed
   on every sync. A delete for an item that is not in that calendar or address book is still never
-  sent.
+  sent, and neither is one for an item that another list or address book here still uses (one
+  server calendar connected twice), even when the two store its address in different forms.
 - **Fixed (Thunderbird add-on): an edit made during a sync could be lost when Thunderbird closed.**
   To make syncing faster, 0.9.5 saves the add-on's data to disk at most every 10 seconds while a sync
   runs, and that also held back the tasks, events and contacts you added or changed meanwhile. Closing

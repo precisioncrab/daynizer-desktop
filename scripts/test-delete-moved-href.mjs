@@ -127,11 +127,12 @@ async function run(label, api) {
   const { caldav, carddav, db, rawDb, persist } = api;
   const srv = await startRadicale({ users: { u: "pw" }, tls: true });
   try {
-    await seedBook(srv, "u", "book", { "a.vcf": vcard("a@test", "Alice"), "b.vcf": vcard("b@test", "Bob") });
+    await seedBook(srv, "u", "book", { "a.vcf": vcard("a@test", "Alice"), "b.vcf": vcard("b@test", "Bob"), "c.vcf": vcard("c@test", "Carol") });
     await seedCalendar(srv, "u", "cal", "Cal", {
       "t1.ics": todo("t1@test", "Delete me"),
       "t2.ics": todo("t2@test", "Edit me"),
-      "e.ics": event("e@test", "An event")
+      "e.ics": event("e@test", "An event"),
+      "e2.ics": event("e2@test", "Edit this event")
     });
     const acc = await db.accountCreate({ label: "Radicale (test)", server_url: srv.url, carddav_url: srv.url, username: "u", password_enc: Buffer.from("pw").toString("base64"), principal_url: null });
     const book = await db.addressBookCreate("Book");
@@ -140,19 +141,22 @@ async function run(label, api) {
     await caldav.linkListToCalendar(list.id, acc.id, `${srv.url}u/cal/`);
     await carddav.syncAccountContacts(acc);
     await caldav.syncAccount(acc);
-    check((await db.tasksByList(list.id)).length === 2 && (await db.contactsByBook(book.id)).length === 2, "two tasks and two contacts here after the first sync");
+    check((await db.tasksByList(list.id)).length === 2 && (await db.contactsByBook(book.id)).length === 3, "two tasks and three contacts here after the first sync");
 
     movePort(rawDb, srv, list.id, book.id);
     if (persist) await persist();
     const tasks = await db.tasksByList(list.id);
     check(tasks.every((t) => t.caldav_href.includes(":1/")), "stored task addresses now name the old port");
 
-    // Delete a task, an event and a contact; edit the other task.
+    // Delete a task, an event and a contact; edit the other task, event and contact.
     await db.taskDelete(tasks.find((t) => t.title === "Delete me").id);
     await db.taskUpdate(tasks.find((t) => t.title === "Edit me").id, { title: "Edited here" });
-    const ev = rawDb.prepare(`SELECT id FROM events WHERE list_id = ? AND deleted = 0`).get(list.id);
+    const ev = rawDb.prepare(`SELECT id FROM events WHERE list_id = ? AND deleted = 0 AND title = 'An event'`).get(list.id);
     await db.eventDelete(ev.id);
+    const ev2 = rawDb.prepare(`SELECT id FROM events WHERE list_id = ? AND deleted = 0 AND title = 'Edit this event'`).get(list.id);
+    await db.eventUpdate(ev2.id, { title: "Event edited here" });
     await db.contactDelete((await db.contactsByBook(book.id)).find((c) => c.fn === "Bob").id);
+    await db.contactUpdate((await db.contactsByBook(book.id)).find((c) => c.fn === "Carol").id, { fn: "Carol Edited" });
 
     await carddav.syncAccountContacts(acc);
     const sync1 = await caldav.syncAccount(acc);
@@ -162,7 +166,11 @@ async function run(label, api) {
     check(!(await onServer(srv, "u/cal/e.ics")), "the deleted event is gone from the server");
     check(!(await onServer(srv, "u/book/b.vcf")), "the deleted contact is gone from the server");
     const t2 = await req(srv, "u", "GET", "u/cal/t2.ics");
-    check(t2.status === 200 && t2.text.includes("SUMMARY:Edited here"), "the edit reached the server");
+    check(t2.status === 200 && t2.text.includes("SUMMARY:Edited here"), "the task edit reached the server");
+    const e2 = await req(srv, "u", "GET", "u/cal/e2.ics");
+    check(e2.status === 200 && e2.text.includes("SUMMARY:Event edited here"), "the event edit reached the server");
+    const cv = await req(srv, "u", "GET", "u/book/c.vcf");
+    check(cv.status === 200 && cv.text.includes("FN:Carol Edited"), "the contact edit reached the server");
 
     // The next syncs must not bring anything back.
     await carddav.syncAccountContacts(acc);
@@ -170,9 +178,10 @@ async function run(label, api) {
     await caldav.syncAccount(acc);
     const titles = (await db.tasksByList(list.id)).map((t) => t.title);
     check(JSON.stringify(titles) === JSON.stringify(["Edited here"]), `the deleted task did not come back (${JSON.stringify(titles)})`);
-    check(rawDb.prepare(`SELECT COUNT(*) AS n FROM events WHERE list_id = ? AND deleted = 0`).get(list.id).n === 0, "the deleted event did not come back");
-    const names = (await db.contactsByBook(book.id)).map((c) => c.fn);
-    check(JSON.stringify(names) === JSON.stringify(["Alice"]), `the deleted contact did not come back (${JSON.stringify(names)})`);
+    const evTitles = rawDb.prepare(`SELECT title FROM events WHERE list_id = ? AND deleted = 0`).all(list.id).map((r) => r.title);
+    check(JSON.stringify(evTitles) === JSON.stringify(["Event edited here"]), `the deleted event did not come back (${JSON.stringify(evTitles)})`);
+    const names = (await db.contactsByBook(book.id)).map((c) => c.fn).sort();
+    check(JSON.stringify(names) === JSON.stringify(["Alice", "Carol Edited"]), `the deleted contact did not come back (${JSON.stringify(names)})`);
 
     // The Fable finding 2 guard still holds: a delete for an item this calendar
     // does not hold (here: one that lives in another calendar) is never sent.
@@ -183,6 +192,30 @@ async function run(label, api) {
     await caldav.syncAccount(acc);
     check(await onServer(srv, "u/other/o.ics"), "a delete for an item outside this calendar is still not sent");
     check(!rawDb.prepare(`SELECT 1 AS x FROM tasks WHERE id = ?`).get(stray.id), "and its local row is dropped");
+
+    // Fix review A: one calendar linked as two lists. After the port move, an
+    // edit in list 2 records the new address there; deleting the same task in
+    // list 1 (still the old address) must not delete the server item list 2 uses.
+    await seedCalendar(srv, "u", "twice", "Twice", { "x.ics": todo("x@test", "In both lists") });
+    const l1 = await db.listCreate("Twice 1");
+    await caldav.linkListToCalendar(l1.id, acc.id, `${srv.url}u/twice/`);
+    const l2 = await db.listCreate("Twice 2");
+    rawDb.prepare(`UPDATE lists SET caldav_account_id = ?, caldav_calendar_url = ? WHERE id = ?`).run(acc.id, `${srv.url}u/twice/`, l2.id);
+    if (persist) await persist();
+    await caldav.syncAccount(acc, { onlyListId: l1.id });
+    await caldav.syncAccount(acc, { onlyListId: l2.id });
+    check((await db.tasksByList(l1.id)).length === 1 && (await db.tasksByList(l2.id)).length === 1, "the task is in both lists");
+    movePort(rawDb, srv, l1.id, book.id);
+    movePort(rawDb, srv, l2.id, book.id);
+    if (persist) await persist();
+    await db.taskUpdate((await db.tasksByList(l2.id))[0].id, { title: "Edited in list 2" });
+    await caldav.syncAccount(acc, { onlyListId: l2.id });
+    check(!(await db.tasksByList(l2.id))[0].caldav_href.includes(":1/"), "list 2's edit recorded the new address");
+    await db.taskDelete((await db.tasksByList(l1.id))[0].id);
+    await caldav.syncAccount(acc, { onlyListId: l1.id });
+    check(await onServer(srv, "u/twice/x.ics"), "deleting it in list 1 left the server item list 2 still uses");
+    await caldav.syncAccount(acc, { onlyListId: l2.id });
+    check((await db.tasksByList(l2.id)).map((t) => t.title).join() === "Edited in list 2", "list 2 still has the task after its next sync");
   } finally {
     await srv.stop();
   }

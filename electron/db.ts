@@ -636,6 +636,39 @@ export function deleteTargetHref(href: string | null | undefined, collectionUrl:
   return hrefInCollection(href, collectionUrl) ? (href as string) : null;
 }
 
+/** Whether another live row still uses the server item a pending delete would
+ *  remove. Then the delete must NOT be sent: losing the item there too is how
+ *  Merge all deleted 289 contacts on 2026-12-16 (an older sync bug had left two
+ *  local rows for each card; deleting "the copy" deleted the only server card,
+ *  and the next sync pruned the row that was kept). Another row uses it when it
+ *  has the same UID in this book or list; or the same address, compared by
+ *  davUrlKey, as the stored href or the address the delete would go to
+ *  (`hrefs`); or the same UID in another book or list linked to the same server
+ *  collection (one collection connected twice). Addresses can differ in form
+ *  between such rows, for example after the built-in server moved port, so an
+ *  exact text compare missed them (fix review 2026-12-24, A). A copy made by
+ *  Copy to... (same UID, another collection) does not count. */
+export function sharesServerItem(db: any, table: "contacts" | "tasks" | "events", id: string, parentId: string, uid: string | null | undefined, hrefs: (string | null | undefined)[]): boolean {
+  const p = table === "contacts" ? "carddav" : "caldav";
+  const parentCol = table === "contacts" ? "address_book_id" : "list_id";
+  const parentTable = table === "contacts" ? "address_books" : "lists";
+  const collCol = table === "contacts" ? "carddav_addressbook_url" : "caldav_calendar_url";
+  const addresses = hrefs.filter((h): h is string => !!h);
+  const keys = new Set(addresses.map((h) => davUrlKey(h)));
+  for (const h of addresses) {
+    if (db.prepare(`SELECT 1 AS x FROM ${table} WHERE deleted = 0 AND id <> ? AND ${p}_href = ? LIMIT 1`).get(id, h)) return true;
+  }
+  if (!uid) return false;
+  const here = db.prepare(`SELECT ${collCol} AS u FROM ${parentTable} WHERE id = ?`).get(parentId) as { u: string | null } | undefined;
+  const hereKey = davUrlKey(here?.u);
+  const rows = db
+    .prepare(`SELECT r.${parentCol} AS parent, r.${p}_href AS href, c.${collCol} AS coll FROM ${table} r LEFT JOIN ${parentTable} c ON c.id = r.${parentCol} WHERE r.deleted = 0 AND r.id <> ? AND r.${p}_uid = ?`)
+    .all(id, uid) as { parent: string; href: string | null; coll: string | null }[];
+  return rows.some(
+    (r) => r.parent === parentId || (!!r.href && keys.has(davUrlKey(r.href))) || (!!hereKey && !!r.coll && davUrlKey(r.coll) === hereKey)
+  );
+}
+
 /** Before a list is linked to a calendar: tasks and events whose server copy
  *  lives in a different calendar lose their sync identity (uid, href, etag) and
  *  are marked dirty, so the next sync uploads them to the new calendar. Without
