@@ -575,6 +575,7 @@ export function listMergeInto(sourceId: string, targetId: string): { tasks: numb
       `UPDATE tasks SET list_id = ?, caldav_uid = NULL, caldav_href = NULL, caldav_etag = NULL,
        dirty = 1, sequence = sequence + 1, updated_at = ? WHERE id = ?`
     ).run(targetId, now, t.id);
+    restoreWaitingMove("tasks", t.id, targetId);
   }
   const events = db
     .prepare(`SELECT id, title, start_date, caldav_uid, caldav_href, caldav_etag FROM events WHERE list_id = ? AND deleted = 0`)
@@ -590,6 +591,7 @@ export function listMergeInto(sourceId: string, targetId: string): { tasks: numb
       `UPDATE events SET list_id = ?, caldav_uid = NULL, caldav_href = NULL, caldav_etag = NULL,
        dirty = 1, sequence = sequence + 1, updated_at = ? WHERE id = ?`
     ).run(targetId, now, e.id);
+    restoreWaitingMove("events", e.id, targetId);
   }
   return { tasks: tasks.length, events: events.length };
 }
@@ -703,11 +705,15 @@ export function keepDirty(table: "tasks" | "events" | "contacts", id: string): {
  *  gone or deleted since: then nothing is waiting for it. Until then the old
  *  server copy is kept, so Merge into or a move can never lose an item the
  *  target refused (Fable review 2026-12-16, finding 3). */
-export function movedCopyStored(table: "tasks" | "events", movedTo: string): boolean {
+export function movedCopyStored(table: "tasks" | "events", movedTo: string, ownListId?: string): boolean {
   const r = getDb()
-    .prepare(`SELECT r.deleted AS deleted, r.caldav_uid AS uid, l.caldav_account_id AS account, l.caldav_calendar_url AS url FROM ${table} r LEFT JOIN lists l ON l.id = r.list_id WHERE r.id = ?`)
-    .get(movedTo) as { deleted: number; uid: string | null; account: string | null; url: string | null } | undefined;
+    .prepare(`SELECT r.deleted AS deleted, r.caldav_uid AS uid, r.list_id AS list, l.caldav_account_id AS account, l.caldav_calendar_url AS url FROM ${table} r LEFT JOIN lists l ON l.id = r.list_id WHERE r.id = ?`)
+    .get(movedTo) as { deleted: number; uid: string | null; list: string; account: string | null; url: string | null } | undefined;
   if (!r || r.deleted) return true;
+  // Back in the tombstone's own list (a path that didn't take the waiting move
+  // back, see takeWaitingMove): waiting would never end, so the delete goes as
+  // before this wait existed and the row is created again after it.
+  if (ownListId && r.list === ownListId) return true;
   if (!r.account || !r.url) return true;
   return !!r.uid;
 }
@@ -1002,6 +1008,14 @@ export function taskUpdate(id: string, patch: Partial<Task>): Task {
     merged.caldav_href = null;
     merged.caldav_etag = null;
   }
+  // Moved back into a list whose delete for it still waits: take that server
+  // copy back (independent review 2026-12-24, M1).
+  const back = listChanged ? takeWaitingMove("tasks", id, merged.list_id) : null;
+  if (back) {
+    merged.caldav_uid = back.uid;
+    merged.caldav_href = back.href;
+    merged.caldav_etag = back.etag;
+  }
   db.prepare(
     `UPDATE tasks SET list_id=?, parent_id=?, title=?, notes=?, due_date=?, start_date=?,
      priority=?, completed=?, completed_at=?, recurrence=?, tags=?, sort_order=?,
@@ -1067,6 +1081,7 @@ function moveSubtreeToList(parentId: string, listId: string): void {
         db.prepare(`UPDATE tasks SET list_id = ?, dirty = 1, updated_at = ? WHERE id = ?`)
           .run(listId, nowIso(), child.id);
       }
+      restoreWaitingMove("tasks", child.id, listId);
     }
     // Recurse regardless, so a grandchild that lagged behind still follows.
     moveSubtreeToList(child.id, listId);
@@ -1079,6 +1094,31 @@ function moveSubtreeToList(parentId: string, listId: string): void {
  *  the tombstone. This is how a synced task "moves" between collections: delete
  *  from the old, recreate in the new (CalDAV has no in-place move). The row is
  *  parentless and deleted, so it never shows in the UI or in a subtree walk. */
+/** A row moved back into a list whose delete for it still waits (a tombstone
+ *  with moved_to = this row, left by the move away): cancels that delete and
+ *  hands back the server identity it carried, so the row updates its old server
+ *  copy instead of being created again under the same file name, which the
+ *  server refuses while the old copy is there (independent review 2026-12-24,
+ *  M1). Null when there is no such tombstone. The caller writes the identity. */
+function takeWaitingMove(
+  table: "tasks" | "events" | "contacts", rowId: string, parentId: string
+): { uid: string; href: string | null; etag: string | null } | null {
+  const db = getDb();
+  const c = table === "contacts" ? { parent: "address_book_id", uid: "carddav_uid", href: "carddav_href", etag: "carddav_etag" } : { parent: "list_id", uid: "caldav_uid", href: "caldav_href", etag: "caldav_etag" };
+  const t = db
+    .prepare(`SELECT id, ${c.uid} AS uid, ${c.href} AS href, ${c.etag} AS etag FROM ${table} WHERE moved_to = ? AND ${c.parent} = ? AND deleted = 1 AND ${c.uid} IS NOT NULL ORDER BY created_at DESC LIMIT 1`)
+    .get(rowId, parentId) as { id: string; uid: string; href: string | null; etag: string | null } | undefined;
+  if (!t) return null;
+  db.prepare(`DELETE FROM ${table} WHERE moved_to = ? AND ${c.parent} = ? AND deleted = 1`).run(rowId, parentId);
+  return { uid: t.uid, href: t.href, etag: t.etag };
+}
+
+/** takeWaitingMove for a row moved by raw SQL: writes the identity back too. */
+function restoreWaitingMove(table: "tasks" | "events", rowId: string, listId: string): void {
+  const back = takeWaitingMove(table, rowId, listId);
+  if (back) getDb().prepare(`UPDATE ${table} SET caldav_uid = ?, caldav_href = ?, caldav_etag = ? WHERE id = ?`).run(back.uid, back.href, back.etag, rowId);
+}
+
 function tombstoneMovedObject(oldListId: string, title: string, uid: string, href: string | null, etag: string | null, movedTo: string): void {
   const db = getDb();
   const now = nowIso();

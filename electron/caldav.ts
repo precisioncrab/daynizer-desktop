@@ -1023,7 +1023,7 @@ async function syncEvents(client: Client, list: TaskList) {
       // Left by a move (Merge into, or moved to another list): wait until the
       // moved copy is stored, so the item is never only gone (Fable review
       // 2026-12-16, finding 3). The tombstone stays and is tried every sync.
-      if (e.moved_to && !(movedCopyStored("events", e.moved_to))) {
+      if (e.moved_to && !(movedCopyStored("events", e.moved_to, e.list_id))) {
         syncLog(`event delete for "${e.title}" waits: its moved copy is not stored yet`);
         continue;
       }
@@ -1427,7 +1427,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       // Left by a move (Merge into, or moved to another list): wait until the
       // moved copy is stored, so the item is never only gone (Fable review
       // 2026-12-16, finding 3). The tombstone stays and is tried every sync.
-      if (t.moved_to && !(movedCopyStored("tasks", t.moved_to))) {
+      if (t.moved_to && !(movedCopyStored("tasks", t.moved_to, t.list_id))) {
         syncLog(`task delete for "${t.title}" waits: its moved copy is not stored yet`);
         continue;
       }

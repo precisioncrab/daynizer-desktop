@@ -48,7 +48,8 @@
   server refused (too large, read-only calendar) was then gone from the server. Now an item's old
   server copy is deleted only once its new copy is stored (on the server, or here for a local list),
   and the merged list, with its calendar, is kept until then. The same holds for a task moved to
-  another list. Desktop app and Thunderbird add-on.
+  another list; a task moved away and back before a sync simply keeps its server copy. Desktop app
+  and Thunderbird add-on.
 - **Delete and Merge into say what they delete on the server.** Deleting a synced list, or merging it
   into another, deletes its whole calendar on the server, events and items Daynizer can't read
   included. The confirmation now says so.
