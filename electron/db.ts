@@ -849,7 +849,8 @@ export function dedupeDatabase(dryRun = false): DedupeSummary {
   }
 
   // --- Contacts: drop exact duplicates sharing (book, CardDAV UID). These are
-  //     the identical copies from the triplicate bug; keep the freshest. ---
+  //     the identical copies from the triplicate bug; keep one with an edit not
+  //     yet sent, else the most edited (Fable review 2026-12-16). ---
   const dupRows = db.prepare(
     `SELECT address_book_id, carddav_uid, COUNT(*) AS c
        FROM contacts
@@ -860,7 +861,7 @@ export function dedupeDatabase(dryRun = false): DedupeSummary {
   for (const d of dupRows) {
     const copies = db.prepare(
       `SELECT id FROM contacts WHERE address_book_id = ? AND carddav_uid = ? AND deleted = 0
-         ORDER BY sequence DESC, updated_at DESC`
+         ORDER BY dirty DESC, sequence DESC, updated_at DESC`
     ).all(d.address_book_id, d.carddav_uid) as { id: string }[];
     for (const c of copies.slice(1)) {
       db.prepare(`DELETE FROM contacts WHERE id = ?`).run(c.id);
@@ -890,7 +891,7 @@ export function dedupeDatabase(dryRun = false): DedupeSummary {
     summary.details.push(`Removed ${phantomCount} group-card row(s) that were appearing as empty contacts.`);
   }
 
-  if (summary.details.length === 0) summary.details.push("No duplicates found — nothing to clean up.");
+  if (summary.details.length === 0) summary.details.push("No duplicates found, nothing to clean up.");
     return summary;
   } finally {
     if (dryRun) db.exec("ROLLBACK");
@@ -994,7 +995,7 @@ export function taskUpdate(id: string, patch: Partial<Task>): Task {
   // server: a CalDAV object can't move between collections in place, so leave a
   // tombstone on the OLD list (the delete-push removes the old server object) and
   // clear this row's CalDAV identity so it is recreated fresh on the new list.
-  // Unsynced tasks (no caldav_uid) just move — nothing to clean up on the server.
+  // Unsynced tasks (no caldav_uid) just move: nothing to clean up on the server.
   if (listChanged && current.caldav_uid) {
     tombstoneMovedObject(current.list_id, current.title, current.caldav_uid, current.caldav_href, current.caldav_etag, id);
     merged.caldav_uid = null;
@@ -1056,7 +1057,7 @@ function moveSubtreeToList(parentId: string, listId: string): void {
   for (const child of children) {
     if (child.list_id !== listId) {
       if (child.caldav_uid) {
-        // Already on the server under the old list — tombstone the old object and
+        // Already on the server under the old list: tombstone the old object and
         // clear this row's identity so it re-creates, nested, on the new list.
         tombstoneMovedObject(child.list_id, child.title, child.caldav_uid, child.caldav_href, child.caldav_etag, child.id);
         db.prepare(
@@ -1315,7 +1316,7 @@ export function eventDelete(id: string, hard = false) {
   }
 }
 
-/** All events (including soft-deleted) for a list, keyed by CalDAV uid — used by
+/** All events (including soft-deleted) for a list, keyed by CalDAV uid, used by
  *  the sync engine to diff against what the server currently has. */
 export function eventsByListWithUid(listId: string): Map<string, CalendarEvent> {
   const rows = getDb()

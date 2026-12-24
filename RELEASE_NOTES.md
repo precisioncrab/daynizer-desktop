@@ -65,6 +65,9 @@
   later it came back under another name, on every device. Now Undo brings the deleted contact itself
   back, before or after a sync, as long as the delete hasn't reached the server yet. Desktop app and
   Thunderbird add-on.
+- **Fixed: Repair duplicates could drop an edit not yet sent.** Of two copies of one contact in an
+  address book it kept the one edited most often, even when the other held a change still waiting
+  for the sync. Now a copy with a waiting change is kept first. Desktop app and Thunderbird add-on.
 - **Standalone server kit: the private key and the password file are private.** `make-cert.sh` run
   without root made the server's private key readable by every account on the box, and `add-user.sh`
   did the same with `config/users`. Now `make-cert.sh` asks to be run with `sudo` and writes nothing
