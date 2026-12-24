@@ -364,7 +364,7 @@ export default function Sidebar({
                       onClick: () => {
                         const src = listMenu.list;
                         const msg = src.caldav_account_id
-                          ? `Move every task and event from "${src.name}" into "${l.name}", then delete "${src.name}" here and its calendar on the server?`
+                          ? `Move every task and event from "${src.name}" into "${l.name}", then delete "${src.name}" here and its whole calendar on the server? Anything in that calendar that Daynizer doesn't show (items it can't read) is deleted with it.`
                           : `Move every task and event from "${src.name}" into "${l.name}", then delete "${src.name}"?`;
                         if (confirm(msg)) onMergeList(src.id, l.id);
                       }
@@ -413,7 +413,7 @@ export default function Sidebar({
               danger: true,
               onClick: () => {
                 const msg = listMenu.list.caldav_account_id
-                  ? `Delete "${listMenu.list.name}"? This removes the list and its tasks from Daynizer and from the server. This can't be undone.`
+                  ? `Delete "${listMenu.list.name}"? This removes the list, its tasks and its events from Daynizer, and deletes its whole calendar on the server with everything in it, also items Daynizer doesn't show. This can't be undone.`
                   : `Delete "${listMenu.list.name}"? This removes the list and its tasks from Daynizer. This can't be undone.`;
                 if (confirm(msg)) {
                   onDeleteList(listMenu.list.id);

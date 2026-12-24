@@ -49,6 +49,9 @@
   server copy is deleted only once its new copy is stored (on the server, or here for a local list),
   and the merged list, with its calendar, is kept until then. The same holds for a task moved to
   another list. Desktop app and Thunderbird add-on.
+- **Delete and Merge into say what they delete on the server.** Deleting a synced list, or merging it
+  into another, deletes its whole calendar on the server, events and items Daynizer can't read
+  included. The confirmation now says so.
 - **Standalone server kit: the private key and the password file are private.** `make-cert.sh` run
   without root made the server's private key readable by every account on the box, and `add-user.sh`
   did the same with `config/users`. Now `make-cert.sh` asks to be run with `sudo` and writes nothing
