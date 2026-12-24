@@ -20,6 +20,12 @@
   and the Thunderbird add-on. The same goes for edits, which were sent to the old address and failed
   on every sync. A delete for an item that is not in that calendar or address book is still never
   sent.
+- **Fixed (Thunderbird add-on): an edit made during a sync could be lost when Thunderbird closed.**
+  To make syncing faster, 0.9.5 saves the add-on's data to disk at most every 10 seconds while a sync
+  runs, and that also held back the tasks, events and contacts you added or changed meanwhile. Closing
+  Thunderbird during a long sync (a big address book can take minutes) could lose them. Now every
+  change you make is saved at once, sync or not; only the sync's own writes are still saved in
+  batches.
 
 Daynizer v0.9.5
 
