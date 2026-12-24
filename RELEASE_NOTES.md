@@ -43,7 +43,8 @@
   Now the change made meanwhile waits for the next sync and is sent then; when both sides changed,
   the usual rule applies (the server's version, and yours kept as a "conflicted copy"). An item
   moved to another list or address book while a sync was bringing changes in is left alone by that
-  sync. Desktop app and Thunderbird add-on.
+  sync, and one moved while it was being sent ends up in its new list only. Desktop app and
+  Thunderbird add-on.
 - **Fixed: Merge into could lose an item the target's server refused.** Merging one list into another
   deleted the items from the first list's calendar before the second had them; an item the second
   server refused (too large, read-only calendar) was then gone from the server. Now an item's old

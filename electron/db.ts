@@ -690,10 +690,52 @@ export function sharesServerItem(db: any, table: "contacts" | "tasks" | "events"
  *  left as the user's. Before, recording the upload marked the row clean and
  *  the edit was never sent (Fable review 2026-12-16, finding 6). */
 export function uploadPatch<P extends object>(table: "tasks" | "events" | "contacts", seen: { id: string; updated_at: string }, patch: P): P {
-  const now = getDb().prepare(`SELECT updated_at FROM ${table} WHERE id = ?`).get(seen.id) as { updated_at: string } | undefined;
+  const parentCol = table === "contacts" ? "address_book_id" : "list_id";
+  const now = getDb().prepare(`SELECT updated_at, ${parentCol} AS parent FROM ${table} WHERE id = ?`).get(seen.id) as { updated_at: string; parent: string } | undefined;
   if (!now || now.updated_at === seen.updated_at) return patch;
+  const oldParent = (seen as any)[parentCol] as string | undefined;
+  if (oldParent && now.parent !== oldParent) {
+    // Moved to another list or book while it was on its way: what was just
+    // stored belongs to the old collection. The row gets none of it and stays
+    // waiting for its new one; the old copy gets a delete that waits for the
+    // moved row (independent review 2026-12-24, S2).
+    leaveUploadedCopy(table, seen as any, oldParent, patch as any);
+    return { dirty: 1 } as P;
+  }
   const { raw_vcard: _userVCard, ...rest } = patch as any;
   return { ...rest, dirty: 1 } as P;
+}
+
+/** The waiting delete uploadPatch leaves in the old collection for a copy just
+ *  stored there by a row that moved meanwhile: the tombstone the move made, if
+ *  it made one, gets the new address and etag; else a new one. */
+function leaveUploadedCopy(table: "tasks" | "events" | "contacts", seen: any, oldParent: string, patch: any): void {
+  const db = getDb();
+  const card = table === "contacts";
+  const uid = (card ? patch.carddav_uid ?? seen.carddav_uid : patch.caldav_uid ?? seen.caldav_uid) as string | null;
+  const href = (card ? patch.carddav_href ?? seen.carddav_href : patch.caldav_href ?? seen.caldav_href) as string | null;
+  const etag = (card ? patch.carddav_etag : patch.caldav_etag) ?? null;
+  if (!uid || !href) return;
+  const p = card ? "carddav" : "caldav";
+  const parentCol = card ? "address_book_id" : "list_id";
+  const waiting = db.prepare(`SELECT id FROM ${table} WHERE moved_to = ? AND ${parentCol} = ? AND deleted = 1 AND ${p}_uid = ?`).get(seen.id, oldParent, uid) as { id: string } | undefined;
+  if (waiting) {
+    db.prepare(`UPDATE ${table} SET ${p}_href = ?, ${p}_etag = ? WHERE id = ?`).run(href, etag, waiting.id);
+    return;
+  }
+  const now = nowIso();
+  if (table === "tasks") tombstoneMovedObject(oldParent, seen.title, uid, href, etag, seen.id);
+  else if (table === "events") {
+    db.prepare(
+      `INSERT INTO events (id, list_id, title, start_date, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at, moved_to)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`
+    ).run(nanoid(), oldParent, seen.title, seen.start_date, uid, href, etag, now, now, seen.id);
+  } else {
+    db.prepare(
+      `INSERT INTO contacts (id, address_book_id, fn, carddav_uid, carddav_href, carddav_etag, deleted, dirty, created_at, updated_at, moved_to)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`
+    ).run(nanoid(), oldParent, seen.fn, uid, href, etag, now, now, seen.id);
+  }
 }
 
 const IDENTITY = {
