@@ -52,6 +52,10 @@
 - **Delete and Merge into say what they delete on the server.** Deleting a synced list, or merging it
   into another, deletes its whole calendar on the server, events and items Daynizer can't read
   included. The confirmation now says so.
+- **Fixed (Thunderbird add-on): a new task could be made twice after a pause.** When Thunderbird had
+  put Daynizer's background to sleep, the tab sent a change again if the first try went unanswered,
+  even when the background had already made it. Now only reads and Sync are sent again; a change is
+  sent once, after the background is awake.
 - **Standalone server kit: the private key and the password file are private.** `make-cert.sh` run
   without root made the server's private key readable by every account on the box, and `add-user.sh`
   did the same with `config/users`. Now `make-cert.sh` asks to be run with `sudo` and writes nothing
