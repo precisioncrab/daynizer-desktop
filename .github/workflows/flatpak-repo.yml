@@ -3,7 +3,7 @@ name: Flatpak Repo (Pages)
 # Builds the Flatpak with electron-builder (same output as the release job),
 # imports the resulting single-file bundle into a signed OSTree "archive" repo,
 # and publishes that repo to GitHub Pages. Because it's a real repository (not a
-# lone bundle), `flatpak update` works — users install once from the published
+# lone bundle), `flatpak update` works: users install once from the published
 # .flatpakref and get automatic updates on every future tagged release.
 
 on:
@@ -139,23 +139,33 @@ jobs:
           GPGKey=$GPGKEY
           EOF
 
+          # The install command is longer than the page is wide. It used to sit
+          # on one line in a box that scrolls sideways, so the visible part
+          # ended at ".../daynizer-desktop/daynizer-desktop" and the
+          # ".flatpakref" ending was hidden. People copied the visible part and
+          # got a 404. Now the command is split over two lines, long lines wrap
+          # instead of scrolling, and the file name is also a plain link.
           cat > pages/index.html <<EOF
           <!doctype html>
           <html lang="en"><head><meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>Daynizer — Flatpak</title>
+          <title>Daynizer Flatpak repository</title>
           <style>
             body{font-family:system-ui,sans-serif;max-width:44rem;margin:3rem auto;padding:0 1rem;line-height:1.5}
             code,pre{background:#f4f4f5;border-radius:6px}
-            code{padding:.1em .35em}
-            pre{padding:1rem;overflow-x:auto}
+            code{padding:.1em .35em;overflow-wrap:anywhere}
+            pre{padding:1rem;white-space:pre-wrap;overflow-wrap:anywhere}
             h1{margin-bottom:.2rem}
           </style></head><body>
-          <h1>Daynizer — Flatpak</h1>
+          <h1>Daynizer Flatpak repository</h1>
           <p>An auto-updating Flatpak repository. Install once, then <code>flatpak update</code>
           keeps it current.</p>
           <h2>Install</h2>
-          <pre>flatpak install --from $PAGES_URL/daynizer-desktop.flatpakref</pre>
+          <p>Run this in a terminal. The address ends in <code>.flatpakref</code>.</p>
+          <pre>flatpak install --from \\
+            $PAGES_URL/daynizer-desktop.flatpakref</pre>
+          <p>Or download <a href="daynizer-desktop.flatpakref">daynizer-desktop.flatpakref</a>
+          and open it with GNOME Software or KDE Discover.</p>
           <p>Then run it from your app menu or with:</p>
           <pre>flatpak run $APPID</pre>
           <h2>Update</h2>
