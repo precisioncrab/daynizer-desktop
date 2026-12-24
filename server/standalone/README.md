@@ -128,6 +128,11 @@ tasks and contacts, plus their git history). Back up this whole folder.
 - **Container keeps restarting:** most often `config/cert.pem` or `config/key.pem` is missing (run step
   1) or the key isn't readable by Radicale (uid 2999 in the container):
   `sudo chown 2999:2999 config/key.pem` and `sudo chmod 600 config/key.pem`.
+- **Rootless Docker or Podman:** uid 2999 inside the container is another number on the box, so the
+  key from step 1 (owned by the box's uid 2999) can't be read. Take it back, then hand it over from
+  inside the container's user namespace: `sudo chown "$(id -u)" config/key.pem`, then
+  `podman unshare chown 2999:2999 config/key.pem` (Podman), or with rootless Docker
+  `docker run --rm -v "$PWD/config:/cfg" --entrypoint chown <the image in docker-compose.yml> 2999:2999 /cfg/key.pem`.
 - **Set up before 2026-12-24?** An older `make-cert.sh` run without root left the private key readable
   by every account on the box, and `add-user.sh` did the same with `config/users`. Fix both once:
   `sudo chown 2999:2999 config/key.pem`, `sudo chmod 600 config/key.pem`, `sudo chgrp 2999 config/users`,
