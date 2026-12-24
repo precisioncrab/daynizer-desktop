@@ -3,6 +3,10 @@
 // pretendFree() makes a licensed copy act as the free tier until
 // pretendFree(false), without touching the stored license. Loads the real
 // tab/api-shim.ts and background/index.ts with a stand-in for Thunderbird.
+// Then the same code as the ATN build compiles it (__ADDON_DEBUG__ false,
+// build.mjs --mode listed): no daynizerDebug in the tab, no trial or license
+// aids in the background, and the debug:* channels refused, so nobody can
+// restart the trial from a console (code review 2026-12-24, finding 4).
 // Run from the repo root: node scripts/test-addon-debug.mjs
 import { build } from "rolldown";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -74,20 +78,28 @@ globalThis.window = globalThis;
 let reloads = 0;
 globalThis.location = { reload: () => { reloads++; } };
 
-try {
-  const bg = resolve(here, "../thunderbird-addon").replace(/\\/g, "/");
-  const entry = join(out, "entry.ts");
-  writeFileSync(entry, `import "${bg}/background/index.ts";\nimport "${bg}/tab/api-shim.ts";\nexport * as db from "${bg}/background/db.ts";\n`);
-  const file = join(out, "bundle.mjs");
+const bg = resolve(here, "../thunderbird-addon").replace(/\\/g, "/");
+const entry = join(out, "entry.ts");
+writeFileSync(entry, `import "${bg}/background/index.ts";\nimport "${bg}/tab/api-shim.ts";\nexport * as db from "${bg}/background/db.ts";\nexport * as entitlement from "${bg}/background/entitlement.ts";\n`);
+/** Bundles the add-on's background and tab, as a test build (debug true) or as the ATN build (false). */
+async function bundle(name, debug) {
+  const file = join(out, `${name}.mjs`);
   await build({
     input: entry,
     platform: "node",
-    transform: { define: { __ADDON_EXPERIMENT__: "false", __ADDON__: "true" } },
+    transform: { define: { __ADDON_EXPERIMENT__: "false", __ADDON__: "true", __ADDON_DEBUG__: String(debug) } },
     external: ["sql.js"],
-    output: { file, format: "esm", paths: { "sql.js": pathToFileURL(resolve(here, "../node_modules/sql.js/dist/sql-wasm.js")).href } },
+    // Minified like build.mjs does it, which is what drops the code behind a false flag.
+    output: { file, format: "esm", minify: !debug, paths: { "sql.js": pathToFileURL(resolve(here, "../node_modules/sql.js/dist/sql-wasm.js")).href } },
     logLevel: "silent"
   });
-  const A = await import(pathToFileURL(file).href);
+  return file;
+}
+
+try {
+  const testBuild = await bundle("test-build", true);
+  const atnBuild = await bundle("atn-build", false);
+  const A = await import(pathToFileURL(testBuild).href);
   check(typeof globalThis.daynizerDebug?.pretendFree === "function", "daynizerDebug.pretendFree is defined in the tab's context");
 
   // A licensed copy, as Arlis's is (written straight to the settings table: the channel refuses entitlement.*).
@@ -103,6 +115,26 @@ try {
 
   const e2 = await globalThis.daynizerDebug.pretendFree(false);
   check(e2.tier === "pro" && (await api.entitlement.get()).tier === "pro", `pretendFree(false): Pro again (${e2.tier})`);
+
+  // ---- the ATN build ----
+  console.log("\n--- as the ATN build compiles it ---");
+  messageListeners.length = 0;
+  idbData.clear();
+  delete globalThis.daynizerDebug;
+  const L = await import(pathToFileURL(atnBuild).href);
+  check(!("daynizerDebug" in globalThis) || (typeof globalThis.daynizerDebug.setTrialStart !== "function" && typeof globalThis.daynizerDebug.pretendFree !== "function"), "no setTrialStart or pretendFree in any console");
+  check(!/debug:setTrialStart|debug:pretendFree/.test(readFileSync(atnBuild, "utf8")), "the debug channels are not in the ATN build's code");
+  const before = await L.entitlement.getEntitlement();
+  let refused = "";
+  try {
+    await globalThis.browser.runtime.sendMessage({ channel: "debug:setTrialStart", args: [0] });
+  } catch (e) {
+    refused = String(e?.message || e);
+  }
+  check(/Unknown channel/.test(refused), `the tab's debug:setTrialStart message is refused (${refused || "it was answered"})`);
+  const after = await L.entitlement.getEntitlement();
+  check(JSON.stringify(before) === JSON.stringify(after), "the trial is unchanged");
+  check(typeof globalThis.daynizerDebug?.reminders === "function", "the background's reminder aids stay (no license effect)");
 } catch (e) {
   failures++;
   console.log("FAIL: crashed:", e?.stack || e);

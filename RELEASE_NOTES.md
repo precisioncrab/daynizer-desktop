@@ -31,6 +31,10 @@
   numbers but the labels the other way round started checked as identical, and merging deleted one of
   them, so which number was Work was lost for that card (Undo brought it back). Now such cards are
   listed as only looking alike, unchecked. The same fix is in Contacts Cleanup.
+- **Thunderbird add-on: the testing aids that change the trial are only in test builds.**
+  `daynizerDebug.setTrialStart()` and `pretendFree()`, and the messages behind them, are no longer in
+  the build on Thunderbird Add-ons, so the 30-day trial can't be restarted from the console. Test
+  builds (`npm run package:addon:test`) keep them.
 
 Daynizer v0.9.5
 
