@@ -56,6 +56,10 @@
   put Daynizer's background to sleep, the tab sent a change again if the first try went unanswered,
   even when the background had already made it. Now only reads and Sync are sent again; a change is
   sent once, after the background is awake.
+- **Fixed (Thunderbird add-on): connecting one calendar twice at once made two lists.** Two connects
+  of the same calendar or address book at the same moment (a double click, or Copy to... while
+  Settings connects) both found nothing linked yet and both made a list, so every task showed twice.
+  Now they take turns and the second reuses the first's list.
 - **Standalone server kit: the private key and the password file are private.** `make-cert.sh` run
   without root made the server's private key readable by every account on the box, and `add-user.sh`
   did the same with `config/users`. Now `make-cert.sh` asks to be run with `sudo` and writes nothing
