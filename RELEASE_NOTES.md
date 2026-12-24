@@ -26,6 +26,11 @@
   Thunderbird during a long sync (a big address book can take minutes) could lose them. Now every
   change you make is saved at once, sync or not; only the sync's own writes are still saved in
   batches.
+- **Fixed: Merge multiple could call two contacts identical when only their labels differed.** Cards
+  from Apple devices tie a label (Work, Home) to its phone number or address. Two cards with the same
+  numbers but the labels the other way round started checked as identical, and merging deleted one of
+  them, so which number was Work was lost for that card (Undo brought it back). Now such cards are
+  listed as only looking alike, unchecked. The same fix is in Contacts Cleanup.
 
 Daynizer v0.9.5
 

@@ -139,15 +139,38 @@ export function findDuplicates(cards, dismissed = new Set(), { acrossBooks = fal
 /**
  * A card as compared by identicalSets(): every line except the ones that
  * name or stamp this one copy (UID, REV, PRODID, Apple's X-ABUID,
- * Thunderbird's and Radicale's own X- lines), without line groups (Apple's
- * "item1."), in any order.
+ * Thunderbird's and Radicale's own X- lines), in any order. A line group
+ * (Apple's "item1.") ties a label to its number or address, so the lines of
+ * one group are kept together, whatever the group is called; a group of one
+ * line ties nothing and counts as a plain line. So two cards whose labels are
+ * the other way round are not identical (code review 2026-12-24, finding 3).
  */
 function contentKey(card) {
-  return card.vcard.props
-    .filter((p) => p.name && !["UID", "REV", "PRODID", "X-ABUID"].includes(p.name) && !/^X-(MOZILLA|THUNDERBIRD|RADICALE)/.test(p.name))
-    .map((p) => (p.group ? p.raw.slice(p.group.length + 1) : p.raw))
-    .sort()
-    .join("\n");
+  const plain = [];
+  const groups = new Map();
+  for (const p of card.vcard.props) {
+    if (!p.name || ["UID", "REV", "PRODID", "X-ABUID"].includes(p.name) || /^X-(MOZILLA|THUNDERBIRD|RADICALE)/.test(p.name)) {
+      continue;
+    }
+    if (!p.group) {
+      plain.push(p.raw);
+      continue;
+    }
+    const group = p.group.toLowerCase();
+    if (!groups.has(group)) {
+      groups.set(group, []);
+    }
+    groups.get(group).push(p.raw.slice(p.group.length + 1));
+  }
+  const tied = [];
+  for (const lines of groups.values()) {
+    if (lines.length === 1) {
+      plain.push(lines[0]);
+    } else {
+      tied.push(`[${lines.sort().join("\u0001")}]`);
+    }
+  }
+  return [...plain.sort(), ...tied.sort()].join("\n");
 }
 
 /**
