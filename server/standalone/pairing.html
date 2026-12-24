@@ -61,12 +61,13 @@
   @media (prefers-color-scheme: dark) {
     .warn { background: #3a2e10; border-color: #6b5420; color: #e8c77a; }
   }
+  .howto { margin-top: 1.5rem; font-size: 0.9rem; line-height: 1.6; }
   .offline-note { margin-top: 1rem; font-size: 0.8rem; color: #767676; }
 </style>
 </head>
 <body>
   <h1>Phone pairing: standalone Radicale</h1>
-  <p class="sub">Fill in what you just set up, get a QR code for DAVx5 (Android). This page runs
+  <p class="sub">Fill in what you just set up, get a QR code for DAVx5 (Android). Scan it with Binary Eye, not with the camera. This page runs
   entirely in your browser. Nothing typed here is sent anywhere, it only builds a link locally.</p>
 
   <div class="card">
@@ -95,10 +96,20 @@
     </div>
   </div>
 
+  <div class="howto">
+    <strong>How to scan:</strong> install <strong>DAVx5</strong> and <strong>Binary Eye</strong> (a free QR
+    scanner, on F-Droid). Scan the code with <strong>Binary Eye</strong> and tap the link it shows. DAVx5 opens
+    with the address, username and password filled in.
+    <strong>Do not use the phone camera or DAVx5's own scanner.</strong> A camera does not open this kind of
+    link (<code>caldavs://</code>), and DAVx5's own scanner only reads a different kind of code
+    (<code>davx5://setup?config=...</code>). If it does not work, type the address, username and password
+    into DAVx5 by hand (<strong>+</strong> then <strong>Login with URL and user name</strong>).
+  </div>
+
   <div class="warn">
     ⚠️ <strong>The link and QR code both carry the password in plain text</strong>. This isn't a
     reference to the password, it <em>is</em> the password, readable by anyone who sees the image or
-    the text. Scan it straight into DAVx5 and then close this page; don't screenshot the QR, and don't
+    the text. Scan it straight into DAVx5 (through Binary Eye) and then close this page; don't screenshot the QR, and don't
     paste the copied link into chat, email, or a notes app (those commonly sync to the cloud or get
     logged, which can carry the password well outside your LAN without anyone specifically trying to
     leak it). If you're ever unsure who's seen one, change that user's password

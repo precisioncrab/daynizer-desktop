@@ -151,9 +151,19 @@ is closed (it can also start hidden at login). Open **Settings → Sync Server**
 **username**, and **password** (all editable and copyable), a **QR code** for pairing a phone, and when a
 device last synced.
 
-**Add your phone in seconds:** open **Settings → Sync Server** and **scan the QR code** with
-[DAVx5](https://www.davx5.com/) on Android, then add **Tasks.org** (or OpenTasks) for the task lists. For
-other clients, point them at the address shown — the **same address serves both calendars and contacts**:
+**Add your phone in seconds (Android):** install [DAVx5](https://www.davx5.com/) and
+[Binary Eye](https://f-droid.org/packages/de.markusfisch.android.binaryeye/) (a free QR scanner from
+F-Droid). Open **Settings → Sync Server** in Daynizer, then scan the QR code **with Binary Eye**, and tap
+the link it shows. DAVx5 opens with the address, username and password filled in. Then add **Tasks.org**
+(or OpenTasks) for the task lists.
+
+> **Do not scan this QR code with the phone camera or with DAVx5's own scanner.** The code holds a
+> `caldavs://` link. A camera app does not open that kind of link. DAVx5's own scanner only reads a
+> different kind of code (`davx5://setup?config=...`), so it rejects this one. Binary Eye reads the link
+> and hands it to DAVx5. You can also type the address, username and password into DAVx5 by hand
+> (**+ → Login with URL and user name**).
+
+For other clients, point them at the address shown. The **same address serves both calendars and contacts**:
 
 - **iPhone / macOS:** Settings → add an **Advanced CalDAV account** (and a **CardDAV account**) using the
   server address, username, and password.

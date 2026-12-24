@@ -1544,11 +1544,14 @@ export default function SettingsModal({
                           style={{ background: "#fff", padding: 8, borderRadius: 8, flex: "0 0 auto" }}
                         />
                         <div style={{ fontSize: 12, color: "var(--text-muted)", maxWidth: 300, lineHeight: 1.6 }}>
-                          <strong>Install DAVx5 first</strong>. The scan opens straight into it. Then
-                          open a QR scanner (<strong>Binary Eye</strong>, free, is the reliable one),
-                          scan this, and tap the link: DAVx5 opens with the address, username and
-                          password already filled in. Finish, then tick the calendars, contacts and
-                          task lists to sync. Install <strong>Tasks.org</strong> for the task lists.
+                          <strong>Install DAVx5 and Binary Eye first</strong> (Binary Eye is a free QR
+                          scanner, on F-Droid). Scan this code <strong>with Binary Eye</strong> and tap the
+                          link it shows: DAVx5 opens with the address, username and password already
+                          filled in. <strong>Do not use the phone camera or DAVx5's own scanner</strong>:
+                          a camera does not open this kind of link, and DAVx5's own scanner does not read
+                          it. Finish in DAVx5, then tick the calendars, contacts and task lists to sync.
+                          Install <strong>Tasks.org</strong> for the task lists. If the scan fails, type the
+                          address, username and password into DAVx5 by hand.
                           <div style={{ marginTop: 8 }}>
                             <button onClick={() => srvCopy(pairingUri(srv) ?? "", "Pairing link")}>Copy pairing link</button>
                           </div>
