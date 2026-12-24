@@ -51,6 +51,8 @@ export interface Task {
   sequence: number;
   created_at: string;
   updated_at: string;
+  /** On a tombstone left by a move: the moved copy's row id (finding 3). */
+  moved_to?: string | null;
 }
 
 export interface CalendarEvent {
@@ -79,6 +81,8 @@ export interface CalendarEvent {
   sequence: number;
   created_at: string;
   updated_at: string;
+  /** On a tombstone left by a move: the moved copy's row id (finding 3). */
+  moved_to?: string | null;
 }
 
 export interface Reminder {
@@ -364,6 +368,10 @@ function migrate(db: DatabaseSync) {
   try { db.exec(`ALTER TABLE tasks ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE caldav_accounts ADD COLUMN carddav_url TEXT`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE lists ADD COLUMN server_gone_at TEXT`); } catch { /* already present */ }
+  // A delete left by a move (Merge into, a task moved to another list) waits until
+  // the moved copy, this row id, is stored (Fable review 2026-12-16, finding 3).
+  try { db.exec(`ALTER TABLE tasks ADD COLUMN moved_to TEXT`); } catch { /* already present */ }
+  try { db.exec(`ALTER TABLE events ADD COLUMN moved_to TEXT`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN exdates TEXT NOT NULL DEFAULT '[]'`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN overrides TEXT NOT NULL DEFAULT '[]'`); } catch { /* already present */ }
@@ -562,7 +570,7 @@ export function listMergeInto(sourceId: string, targetId: string): { tasks: numb
     .prepare(`SELECT id, title, caldav_uid, caldav_href, caldav_etag FROM tasks WHERE list_id = ? AND deleted = 0`)
     .all(sourceId) as Array<{ id: string; title: string; caldav_uid: string | null; caldav_href: string | null; caldav_etag: string | null }>;
   for (const t of tasks) {
-    if (t.caldav_uid) tombstoneMovedObject(sourceId, t.title, t.caldav_uid, t.caldav_href, t.caldav_etag);
+    if (t.caldav_uid) tombstoneMovedObject(sourceId, t.title, t.caldav_uid, t.caldav_href, t.caldav_etag, t.id);
     db.prepare(
       `UPDATE tasks SET list_id = ?, caldav_uid = NULL, caldav_href = NULL, caldav_etag = NULL,
        dirty = 1, sequence = sequence + 1, updated_at = ? WHERE id = ?`
@@ -574,9 +582,9 @@ export function listMergeInto(sourceId: string, targetId: string): { tasks: numb
   for (const e of events) {
     if (e.caldav_uid) {
       db.prepare(
-        `INSERT INTO events (id, list_id, title, start_date, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`
-      ).run(nanoid(), sourceId, e.title, e.start_date, e.caldav_uid, e.caldav_href, e.caldav_etag, now, now);
+        `INSERT INTO events (id, list_id, title, start_date, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at, moved_to)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`
+      ).run(nanoid(), sourceId, e.title, e.start_date, e.caldav_uid, e.caldav_href, e.caldav_etag, now, now, e.id);
     }
     db.prepare(
       `UPDATE events SET list_id = ?, caldav_uid = NULL, caldav_href = NULL, caldav_etag = NULL,
@@ -687,6 +695,21 @@ export function uploadPatch<P extends object>(table: "tasks" | "events" | "conta
 export function keepDirty(table: "tasks" | "events" | "contacts", id: string): { dirty?: 0 | 1 } {
   const now = getDb().prepare(`SELECT dirty FROM ${table} WHERE id = ?`).get(id) as { dirty: 0 | 1 } | undefined;
   return now ? { dirty: now.dirty } : {};
+}
+
+/** Whether a delete left by a move may go to the server: the moved copy
+ *  (`movedTo`, a row id) is stored, on the server when its list is linked
+ *  (it has a server UID) or here when its list is local. Also when the copy is
+ *  gone or deleted since: then nothing is waiting for it. Until then the old
+ *  server copy is kept, so Merge into or a move can never lose an item the
+ *  target refused (Fable review 2026-12-16, finding 3). */
+export function movedCopyStored(table: "tasks" | "events", movedTo: string): boolean {
+  const r = getDb()
+    .prepare(`SELECT r.deleted AS deleted, r.caldav_uid AS uid, l.caldav_account_id AS account, l.caldav_calendar_url AS url FROM ${table} r LEFT JOIN lists l ON l.id = r.list_id WHERE r.id = ?`)
+    .get(movedTo) as { deleted: number; uid: string | null; account: string | null; url: string | null } | undefined;
+  if (!r || r.deleted) return true;
+  if (!r.account || !r.url) return true;
+  return !!r.uid;
 }
 
 /** Before a list is linked to a calendar: tasks and events whose server copy
@@ -973,7 +996,7 @@ export function taskUpdate(id: string, patch: Partial<Task>): Task {
   // clear this row's CalDAV identity so it is recreated fresh on the new list.
   // Unsynced tasks (no caldav_uid) just move — nothing to clean up on the server.
   if (listChanged && current.caldav_uid) {
-    tombstoneMovedObject(current.list_id, current.title, current.caldav_uid, current.caldav_href, current.caldav_etag);
+    tombstoneMovedObject(current.list_id, current.title, current.caldav_uid, current.caldav_href, current.caldav_etag, id);
     merged.caldav_uid = null;
     merged.caldav_href = null;
     merged.caldav_etag = null;
@@ -1035,7 +1058,7 @@ function moveSubtreeToList(parentId: string, listId: string): void {
       if (child.caldav_uid) {
         // Already on the server under the old list — tombstone the old object and
         // clear this row's identity so it re-creates, nested, on the new list.
-        tombstoneMovedObject(child.list_id, child.title, child.caldav_uid, child.caldav_href, child.caldav_etag);
+        tombstoneMovedObject(child.list_id, child.title, child.caldav_uid, child.caldav_href, child.caldav_etag, child.id);
         db.prepare(
           `UPDATE tasks SET list_id = ?, caldav_uid = NULL, caldav_href = NULL, caldav_etag = NULL, dirty = 1, updated_at = ? WHERE id = ?`
         ).run(listId, nowIso(), child.id);
@@ -1055,13 +1078,13 @@ function moveSubtreeToList(parentId: string, listId: string): void {
  *  the tombstone. This is how a synced task "moves" between collections: delete
  *  from the old, recreate in the new (CalDAV has no in-place move). The row is
  *  parentless and deleted, so it never shows in the UI or in a subtree walk. */
-function tombstoneMovedObject(oldListId: string, title: string, uid: string, href: string | null, etag: string | null): void {
+function tombstoneMovedObject(oldListId: string, title: string, uid: string, href: string | null, etag: string | null, movedTo: string): void {
   const db = getDb();
   const now = nowIso();
   db.prepare(
-    `INSERT INTO tasks (id, list_id, parent_id, title, notes, due_date, start_date, priority, completed, completed_at, recurrence, tags, sort_order, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at)
-     VALUES (?, ?, NULL, ?, '', NULL, NULL, 0, 0, NULL, NULL, '', 0, ?, ?, ?, 1, 0, ?, ?)`
-  ).run(nanoid(), oldListId, title, uid, href, etag, now, now);
+    `INSERT INTO tasks (id, list_id, parent_id, title, notes, due_date, start_date, priority, completed, completed_at, recurrence, tags, sort_order, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at, moved_to)
+     VALUES (?, ?, NULL, ?, '', NULL, NULL, 0, 0, NULL, NULL, '', 0, ?, ?, ?, 1, 0, ?, ?, ?)`
+  ).run(nanoid(), oldListId, title, uid, href, etag, now, now, movedTo);
 }
 
 /** Next occurrence strictly after `due` per the task's RRULE, in the same

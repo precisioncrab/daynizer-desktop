@@ -1555,9 +1555,11 @@ export default function App() {
   }
 
   /** Right-click a list, Merge into… (2026-11-14). Moves every task and event,
-   *  syncs both accounts (the old server copies are deleted, new ones made on
-   *  the target), then deletes the emptied list, and its calendar on the server,
-   *  only once nothing is left waiting to be removed there. */
+   *  syncs the target's account first and then the source's (new copies made on
+   *  the target; an old server copy is deleted only once its new copy is stored,
+   *  see movedCopyStored), then deletes the emptied list, and its calendar on
+   *  the server, only once nothing is left waiting to be removed there (Fable
+   *  review 2026-12-16, finding 3). */
   async function mergeList(sourceId: string, targetId: string) {
     const source = lists.find((l) => l.id === sourceId);
     const target = lists.find((l) => l.id === targetId);
@@ -1568,15 +1570,21 @@ export default function App() {
       setSyncMsg(`Moved ${moved.tasks} task(s) and ${moved.events} event(s) into "${target.name}", syncing…`);
       await loadTasks();
       await loadEvents();
-      const accountIds = [...new Set([source.caldav_account_id, target.caldav_account_id].filter(Boolean))] as string[];
+      // The target first, so its new copies are stored before the source's old
+      // ones may be deleted; the source again when both are on one account and
+      // its list came first in that sync.
+      const accountIds = [...new Set([target.caldav_account_id, source.caldav_account_id].filter(Boolean))] as string[];
       for (const id of accountIds) {
         try { await window.api.accounts.sync(id); } catch { /* checked below: the list stays if anything is left */ }
+      }
+      if (source.caldav_account_id && (await window.api.lists.rowCount(sourceId)) > 0) {
+        try { await window.api.accounts.sync(source.caldav_account_id); } catch { /* checked below */ }
       }
       if ((await window.api.lists.rowCount(sourceId)) === 0) {
         await deleteList(sourceId);
         msg = `Merged "${source.name}" into "${target.name}".`;
       } else {
-        msg = `Moved into "${target.name}". "${source.name}" is kept until its old copies are removed from the server: sync again, then delete it.`;
+        msg = `Moved into "${target.name}". "${source.name}" is kept, and its old copies stay on the server, until "${target.name}" has stored every item (check the sync errors). Sync again later, then delete it.`;
       }
       if (mainView !== "calendar" && mainView !== "contacts") changeScope([targetId]);
     } catch (err: any) {

@@ -43,6 +43,12 @@
   Now the change made meanwhile waits for the next sync and is sent then; when both sides changed,
   the usual rule applies (the server's version, and yours kept as a "conflicted copy"). Desktop app
   and Thunderbird add-on.
+- **Fixed: Merge into could lose an item the target's server refused.** Merging one list into another
+  deleted the items from the first list's calendar before the second had them; an item the second
+  server refused (too large, read-only calendar) was then gone from the server. Now an item's old
+  server copy is deleted only once its new copy is stored (on the server, or here for a local list),
+  and the merged list, with its calendar, is kept until then. The same holds for a task moved to
+  another list. Desktop app and Thunderbird add-on.
 - **Standalone server kit: the private key and the password file are private.** `make-cert.sh` run
   without root made the server's private key readable by every account on the box, and `add-user.sh`
   did the same with `config/users`. Now `make-cert.sh` asks to be run with `sudo` and writes nothing

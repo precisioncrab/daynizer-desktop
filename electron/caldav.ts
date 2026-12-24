@@ -38,6 +38,7 @@ import {
   sharesServerItem,
   uploadPatch,
   keepDirty,
+  movedCopyStored,
   eventGet
 } from "./db.js";
 import { taskToVTodo, parseVTodo, newUid, ParsedVTodo, eventToVEvent, parseVEvent, ParsedVEvent, EventOverride } from "./ical.js";
@@ -1019,6 +1020,13 @@ async function syncEvents(client: Client, list: TaskList) {
       .prepare(`SELECT * FROM events WHERE list_id = ? AND deleted = 1 AND caldav_uid IS NOT NULL`)
       .all(list.id) as unknown as CalendarEvent[];
     for (const e of deletedWithRemote) {
+      // Left by a move (Merge into, or moved to another list): wait until the
+      // moved copy is stored, so the item is never only gone (Fable review
+      // 2026-12-16, finding 3). The tombstone stays and is tried every sync.
+      if (e.moved_to && !(movedCopyStored("events", e.moved_to))) {
+        syncLog(`event delete for "${e.title}" waits: its moved copy is not stored yet`);
+        continue;
+      }
       // When the server listed this UID here in this sync, its listed address is
       // used, so a stored href in another form (the built-in server moved to
       // another port) still deletes it (code review 2026-12-24, finding 1).
@@ -1416,6 +1424,13 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       .prepare(`SELECT * FROM tasks WHERE list_id = ? AND deleted = 1 AND caldav_uid IS NOT NULL`)
       .all(list.id) as unknown as Task[];
     for (const t of deletedWithRemote) {
+      // Left by a move (Merge into, or moved to another list): wait until the
+      // moved copy is stored, so the item is never only gone (Fable review
+      // 2026-12-16, finding 3). The tombstone stays and is tried every sync.
+      if (t.moved_to && !(movedCopyStored("tasks", t.moved_to))) {
+        syncLog(`task delete for "${t.title}" waits: its moved copy is not stored yet`);
+        continue;
+      }
       // When the server listed this UID here in this sync, its listed address is
       // used, so a stored href in another form (the built-in server moved to
       // another port) still deletes it (code review 2026-12-24, finding 1).
