@@ -795,7 +795,16 @@ const MOVED_FIELDS = {
 export function movedContent(table: "tasks" | "events" | "contacts", row: any): string {
   const out: Record<string, unknown> = {};
   for (const f of MOVED_FIELDS[table]) out[f] = row?.[f] ?? null;
+  // A task's or event's reminder offsets too (they follow the row's id), so a
+  // reminder added or changed on a phone counts as a change there (review of
+  // round 5, m6).
+  if (table !== "contacts" && row?.id) out.reminders = reminderOffsetsOf(getDb(), table === "tasks" ? "task" : "event", row.id);
   return JSON.stringify(out);
+}
+
+/** A task's or event's reminder offsets, smallest first. */
+function reminderOffsetsOf(db: DatabaseSync, ownerType: "task" | "event", ownerId: string): number[] {
+  return (db.prepare(`SELECT offset_minutes FROM reminders WHERE owner_type = ? AND owner_id = ? ORDER BY offset_minutes ASC`).all(ownerType, ownerId) as { offset_minutes: number }[]).map((r) => Number(r.offset_minutes));
 }
 
 /** movedContent read back off a tombstone, shaped like a row of its table for

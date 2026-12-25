@@ -61,8 +61,9 @@
   re-sync) is deleted as before, also when you edited the moved copy here since; Daynizer compares it
   with what the item held at the move. A spare copy can still be kept, never lost, for a move made
   before this update that is still waiting, and for a move made before an edit here had reached the
-  server. An item you delete here is still deleted even if it was edited elsewhere. Desktop app and
-  Thunderbird add-on.
+  server. An item you delete here is still deleted even if it was edited elsewhere. A reminder added
+  or changed on the phone counts as a change too (one removed there doesn't, since some servers drop
+  reminders on their own). Desktop app and Thunderbird add-on.
 - **Fixed: an item moved back next to the copy kept in its old list could never be stored.** After
   both copies of a task or contact were kept (its old copy was changed on another device while the
   move waited), moving the moved copy back into its old list or address book failed on every sync

@@ -141,6 +141,19 @@ function dateEq(a: string | null, b: string | null): boolean {
 /** True when the remote VTODO carries the same content as the local task. Then
  *  an etag difference is just a version-stamp move, typically our own last
  *  push whose PUT response carried no ETag header, not a real remote edit. */
+/** Whether the server's copy of an item has a reminder (an offset) that
+ *  `local` doesn't, for the keep-both check after a move (review of round 5,
+ *  m6). Only one added or changed there counts: Daynizer merges reminders from
+ *  the server without removing any, some servers drop VALARMs, and a default
+ *  reminder added here is never sent, so one missing on the server is not a
+ *  change made there. `local` undefined (a snapshot from before reminders
+ *  were recorded): nothing to compare. */
+function newReminderOn(remote: number[], local: number[] | null | undefined): boolean {
+  if (!Array.isArray(local)) return false;
+  const have = new Set(local.map(Number));
+  return remote.some((o) => !have.has(Number(o)));
+}
+
 function sameContent(local: Task, remote: ParsedVTodo): boolean {
   const norm = (s: string | null | undefined) => (s ?? "").trim();
   const tagSet = (s: string | null | undefined) =>
@@ -1146,8 +1159,12 @@ async function syncEvents(client: Client, list: TaskList): Promise<string[]> {
       const unreadAfterMovedGone = !!e.moved_to && (!movedRow || !!movedRow.deleted) && !listed;
       // Compared with the moved copy now and with the event at the move, so a
       // copy only written again elsewhere is not taken for a change (R4-2).
-      const eAtMove = movedSnapshot<CalendarEvent>(e);
-      const changedElsewhere = isMove && !!listed && !sameEtag(listed.etag, e.caldav_etag) && !sameEventContent(movedRow!, listed.parsed) && !(eAtMove && sameEventContent(eAtMove, listed.parsed));
+      // Reminders too, as for tasks (review of round 5, m6).
+      const eAtMove = movedSnapshot<CalendarEvent & { reminders?: number[] }>(e);
+      const eMovedOffsets = isMove && listed ? remindersForOwner("event", movedRow!.id).map((r) => r.offset_minutes) : [];
+      const changedElsewhere = isMove && !!listed && !sameEtag(listed.etag, e.caldav_etag)
+        && (!sameEventContent(movedRow!, listed.parsed) || newReminderOn(listed.parsed.reminderOffsets, eMovedOffsets))
+        && (!eAtMove || !sameEventContent(eAtMove, listed.parsed) || newReminderOn(listed.parsed.reminderOffsets, eAtMove.reminders));
       // A meeting (an ORGANIZER or ATTENDEE in the server's copy): deleting the
       // old copy would make a server that schedules (Nextcloud, iCloud, Google,
       // Fastmail, SOGo) send the attendees a cancellation, or the organizer a
@@ -1633,8 +1650,13 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
         const parsed = parseVTodo(listed.data)!;
         // Compared with the moved copy now and with the task at the move, so a
         // copy only written again elsewhere is not taken for a change (R4-2).
-        const atMove = movedSnapshot<Task>(t);
-        if (!sameContent(movedRow!, parsed) && !(atMove && sameContent(atMove, parsed))) {
+        // Reminders too: one the server's copy has that the moved copy, or the
+        // task at the move, doesn't is a change made there (review of round 5, m6).
+        const atMove = movedSnapshot<Task & { reminders?: number[] }>(t);
+        const movedOffsets = remindersForOwner("task", movedRow!.id).map((r) => r.offset_minutes);
+        const differsNow = !sameContent(movedRow!, parsed) || newReminderOn(parsed.reminderOffsets, movedOffsets);
+        const differsAtMove = !atMove || !sameContent(atMove, parsed) || newReminderOn(parsed.reminderOffsets, atMove.reminders);
+        if (differsNow && differsAtMove) {
           taskUpdate(t.id, {
             title: parsed.title,
             notes: parsed.notes,
