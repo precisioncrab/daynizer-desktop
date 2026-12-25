@@ -132,6 +132,9 @@ const onServer = async (srv, href) => (await req(srv, "u", "GET", new URL(href).
 const serverText = async (srv, href) => (await req(srv, "u", "GET", new URL(href).pathname)).text;
 
 const BIG = "x".repeat(30000);
+// The app's own test for a "both copies are kept" notice (src/syncNotices.ts),
+// which Merge into and Copy to... use to tell it from a failure.
+let isKeptBoth = () => false;
 
 async function run(label, api) {
   console.log(`\n--- ${label} ---`);
@@ -249,6 +252,7 @@ async function run(label, api) {
     const k2 = await db.contactGet(kim.id);
     check(p2.list_id === B.id && !!p2.caldav_uid && p2.dirty === 0 && m2.list_id === B.id && !!m2.caldav_uid && m2.dirty === 0 && k2.address_book_id === KB.id && !!k2.carddav_uid && k2.dirty === 0, "and the moved copies are stored in their new place");
     const said = errors.filter((e) => /changed on another device/.test(e));
+    check(said.every((e) => isKeptBoth(e)) && !refused.some((e) => isKeptBoth(e)), "the app tells these messages from errors (Merge into, Copy to...)");
     check(said.length === 4 && said.some((e) => e.includes("Plan edited on the phone")) && said.some((e) => e.includes("Meeting moved to 4 pm")) && said.some((e) => e.includes("Kim Park")) && said.some((e) => e.includes("Older delete")), `the sync says so, once for each (${said.join(" | ") || "nothing said"})`);
 
     // Only written again there, and the moved copy edited here since: deleted,
@@ -345,10 +349,11 @@ try {
   // One bundle, so the test's database handle is the one the sync uses.
   const el = resolve(here, "../electron").replace(/\\/g, "/");
   const deskEntry = join(out, "desk-entry.ts");
-  writeFileSync(deskEntry, `export * as caldav from "${el}/caldav.ts";\nexport * as carddav from "${el}/carddav.ts";\nexport * as db from "${el}/db.ts";\n`);
+  writeFileSync(deskEntry, `export * as caldav from "${el}/caldav.ts";\nexport * as carddav from "${el}/carddav.ts";\nexport * as db from "${el}/db.ts";\nexport * as notices from "${el}/../src/syncNotices.ts";\n`);
   const deskFile = join(out, "desk.mjs");
   await build({ input: deskEntry, platform: "node", plugins: [electronStub], external: [/^node:/], output: { file: deskFile, format: "esm", exports: "named" }, logLevel: "silent" });
   const D = await import(pathToFileURL(deskFile).href);
+  isKeptBoth = D.notices.isKeptBoth;
   await run("desktop", { caldav: D.caldav, carddav: D.carddav, db: D.db, rawDb: D.db.getDb() });
 
   const entry = join(out, "entry.ts");

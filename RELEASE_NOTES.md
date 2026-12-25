@@ -80,6 +80,11 @@
   its delete without a word (for a task, at every sync, for good). Now the sync says which item and
   in which list the old copy is; it stays on the server, so nothing is lost. Desktop app and
   Thunderbird add-on.
+- **Merge into and Copy to... read "both copies are kept" right.** Merge into now shows that message
+  when one of its own syncs keeps both copies of an item (before, it was only in the sync log). When
+  the merged list has to stay, it now says to check what is left in it before deleting it, instead of
+  "Sync again later, then delete it", which would also have deleted a copy kept there. Copy to... no
+  longer calls that message a change it couldn't send. Desktop app and Thunderbird add-on.
 - **Fixed: changing an event's calendar left a second copy in the old one.** Picking another calendar
   for an event in the event panel kept its server copy in the old calendar, whose next sync brought
   it back. Now the event moves like a task does. Desktop app and Thunderbird add-on.
