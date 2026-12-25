@@ -57,9 +57,12 @@
   in the old list, and phones and other devices still show and edit it. Once the new copy was
   stored, the old one was deleted with every change made to it meanwhile. Now, when the old copy was
   changed elsewhere after the move, both copies are kept, one in each list or address book, and the
-  sync says so. A copy that was only written again with the same content is deleted as before, and an
-  item you delete here is still deleted even if it was edited elsewhere. Desktop app and Thunderbird
-  add-on.
+  sync says so. A copy that was only written again with the same content (phones do that after a
+  re-sync) is deleted as before, also when you edited the moved copy here since; Daynizer compares it
+  with what the item held at the move. A spare copy can still be kept, never lost, for a move made
+  before this update that is still waiting, and for a move made before an edit here had reached the
+  server. An item you delete here is still deleted even if it was edited elsewhere. Desktop app and
+  Thunderbird add-on.
 - **Fixed: an item moved back next to the copy kept in its old list could never be stored.** After
   both copies of a task or contact were kept (its old copy was changed on another device while the
   move waited), moving the moved copy back into its old list or address book failed on every sync

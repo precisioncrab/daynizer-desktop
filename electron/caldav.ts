@@ -43,7 +43,8 @@ import {
   movedCopyStored,
   eventGet,
   sameEtag,
-  clearMovedTo
+  clearMovedTo,
+  movedSnapshot
 } from "./db.js";
 import { taskToVTodo, parseVTodo, newUid, ParsedVTodo, eventToVEvent, parseVEvent, ParsedVEvent, EventOverride } from "./ical.js";
 
@@ -1090,7 +1091,10 @@ async function syncEvents(client: Client, list: TaskList): Promise<string[]> {
       const movedRow = e.moved_to ? eventGet(e.moved_to) : undefined;
       const isMove = !!movedRow && !movedRow.deleted && movedRow.list_id !== e.list_id;
       const listed = remoteByUid.get(e.caldav_uid!);
-      if (isMove && listed && !sameEtag(listed.etag, e.caldav_etag) && !sameEventContent(movedRow!, listed.parsed)) {
+      // Compared with the moved copy now and with the event at the move, so a
+      // copy only written again elsewhere is not taken for a change (R4-2).
+      const eAtMove = movedSnapshot<CalendarEvent>(e);
+      if (isMove && listed && !sameEtag(listed.etag, e.caldav_etag) && !sameEventContent(movedRow!, listed.parsed) && !(eAtMove && sameEventContent(eAtMove, listed.parsed))) {
         const parsed = listed.parsed;
         eventUpdate(e.id, {
           title: parsed.title,
@@ -1546,7 +1550,10 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       const listed = remoteByUid.get(t.caldav_uid!);
       if (isMove && listed && !sameEtag(listed.etag, t.caldav_etag)) {
         const parsed = parseVTodo(listed.data)!;
-        if (!sameContent(movedRow!, parsed)) {
+        // Compared with the moved copy now and with the task at the move, so a
+        // copy only written again elsewhere is not taken for a change (R4-2).
+        const atMove = movedSnapshot<Task>(t);
+        if (!sameContent(movedRow!, parsed) && !(atMove && sameContent(atMove, parsed))) {
           taskUpdate(t.id, {
             title: parsed.title,
             notes: parsed.notes,

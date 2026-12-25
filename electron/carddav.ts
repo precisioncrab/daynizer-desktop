@@ -29,7 +29,8 @@ import {
   movedContactStored,
   contactGet,
   sameEtag,
-  clearMovedTo
+  clearMovedTo,
+  movedSnapshot
 } from "./db.js";
 import { parseVCard, parseGroupCard, contactToVCard, cardWithUid, displayName, ParsedContact } from "./vcard.js";
 // Reuse the CalDAV account plumbing: same server credentials + logging.
@@ -358,7 +359,7 @@ export function contactCreateFromVCard(bookId: string, vcf: string): Contact {
     // That delete may be one a move left (moved_to): the row brought back is
     // a contact of its own now, so a later delete of it doesn't wait for the
     // moved copy (independent review 2026-12-24, round 4).
-    getDb().prepare(`UPDATE contacts SET moved_to = NULL WHERE id = ?`).run(gone.id);
+    getDb().prepare(`UPDATE contacts SET moved_to = NULL, moved_content = NULL WHERE id = ?`).run(gone.id);
     return contactUpdate(gone.id, { ...parsedToFields(p), raw_vcard: vcf, deleted: 0 } as Partial<Contact>);
   }
   return contactCreate({ address_book_id: bookId, ...parsedToFields(p), raw_vcard: vcf });
@@ -659,7 +660,10 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
       const movedRow = c.moved_to ? contactGet(c.moved_to) : undefined;
       const isMove = !!movedRow && !movedRow.deleted && movedRow.address_book_id !== c.address_book_id;
       const listed = remoteByUid.get(c.carddav_uid!);
-      if (isMove && listed && !sameEtag(listed.etag, c.carddav_etag) && !sameContactContent(movedRow!, listed.parsed)) {
+      // Compared with the moved card now and with the card at the move, so a
+      // card only written again elsewhere is not taken for a change (R4-2).
+      const atMove = movedSnapshot<Contact>(c);
+      if (isMove && listed && !sameEtag(listed.etag, c.carddav_etag) && !sameContactContent(movedRow!, listed.parsed) && !(atMove && sameContactContent({ ...atMove, photo: "", carddav_uid: null } as Contact, listed.parsed))) {
         contactUpdate(c.id, { ...parsedToFields(listed.parsed), raw_vcard: listed.data, deleted: 0, carddav_href: listed.url, carddav_etag: listed.etag } as Partial<Contact>);
         clearMovedTo("contacts", c.id);
         syncLog(`contact "${listed.parsed.fn}" (${c.carddav_uid}) was changed on another device after its move: its old card is kept in "${book.name}"`);

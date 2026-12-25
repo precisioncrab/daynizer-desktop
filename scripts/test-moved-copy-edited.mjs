@@ -10,6 +10,9 @@
 // whose etag changed with no change in content is still deleted, and a real
 // delete still wins over an edit on another device. Tasks, events and
 // contacts, desktop app and add-on.
+// Review of round 4, R4-2: a copy only written again there while the moved copy
+// was edited here is deleted too (compared with the content recorded at the
+// move); a delete left before that was recorded is compared as before.
 // Review of round 4, R4-1 (step 4): a task or contact moved back next to the
 // copy kept in its old list or book is stored there under a UID of its own
 // (before, the server refused it on every sync and the delete it left in the
@@ -135,9 +138,9 @@ async function run(label, api) {
   const { caldav, carddav, db, rawDb, persist } = api;
   const srv = await startRadicale({ users: { u: "pw" }, tls: true, maxContentLength: 20000 });
   try {
-    await seedCalendar(srv, "u", "aa", "A", { "p.ics": event("p@test", "Meeting"), "s.ics": event("s@test", "Same event") });
+    await seedCalendar(srv, "u", "aa", "A", { "p.ics": event("p@test", "Meeting"), "s.ics": event("s@test", "Same event"), "h.ics": event("h@test", "Event edited here") });
     await seedCalendar(srv, "u", "bb", "B", {});
-    await seedBook(srv, "u", "ka", { "kim.vcf": vcard("kim@test", "Kim"), "sam.vcf": vcard("sam@test", "Sam") });
+    await seedBook(srv, "u", "ka", { "kim.vcf": vcard("kim@test", "Kim"), "sam.vcf": vcard("sam@test", "Sam"), "lee.vcf": vcard("lee@test", "Lee") });
     await seedBook(srv, "u", "kb", {});
     const acc = await db.accountCreate({ label: "Radicale (test)", server_url: srv.url, carddav_url: srv.url, username: "u", password_enc: Buffer.from("pw").toString("base64"), principal_url: null });
     const A = await db.listCreate("A");
@@ -159,16 +162,23 @@ async function run(label, api) {
     const plan = await db.taskCreate({ list_id: A.id, title: "Plan" });
     const same = await db.taskCreate({ list_id: A.id, title: "Same task" });
     const gone = await db.taskCreate({ list_id: A.id, title: "Deleted here" });
+    const here2 = await db.taskCreate({ list_id: A.id, title: "Edited here" });
+    const oldMark = await db.taskCreate({ list_id: A.id, title: "Older delete" });
     await syncAll();
     const meet = rawDb.prepare(`SELECT * FROM events WHERE caldav_uid = 'p@test'`).get();
     const sameEv = rawDb.prepare(`SELECT * FROM events WHERE caldav_uid = 's@test'`).get();
     const kim = rawDb.prepare(`SELECT * FROM contacts WHERE carddav_uid = 'kim@test'`).get();
     const sam = rawDb.prepare(`SELECT * FROM contacts WHERE carddav_uid = 'sam@test'`).get();
+    const hereEv = rawDb.prepare(`SELECT * FROM events WHERE caldav_uid = 'h@test'`).get();
+    const lee = rawDb.prepare(`SELECT * FROM contacts WHERE carddav_uid = 'lee@test'`).get();
     const old = {
       plan: (await db.taskGet(plan.id)).caldav_href,
       same: (await db.taskGet(same.id)).caldav_href,
       gone: (await db.taskGet(gone.id)).caldav_href,
-      meet: meet.caldav_href, sameEv: sameEv.caldav_href, kim: kim.carddav_href, sam: sam.carddav_href
+      here2: (await db.taskGet(here2.id)).caldav_href,
+      oldMark: (await db.taskGet(oldMark.id)).caldav_href,
+      meet: meet.caldav_href, sameEv: sameEv.caldav_href, kim: kim.carddav_href, sam: sam.carddav_href,
+      hereEv: hereEv.caldav_href, lee: lee.carddav_href
     };
 
     // 1. Each moves to the other list or book with a note too large for the
@@ -180,9 +190,15 @@ async function run(label, api) {
     await db.eventUpdate(sameEv.id, { notes: BIG, list_id: B.id });
     await db.contactUpdate(kim.id, { notes: BIG, address_book_id: KB.id });
     await db.contactUpdate(sam.id, { notes: BIG, address_book_id: KB.id });
+    await db.taskUpdate(here2.id, { notes: BIG, list_id: B.id });
+    await db.eventUpdate(hereEv.id, { notes: BIG, list_id: B.id });
+    await db.contactUpdate(lee.id, { notes: BIG, address_book_id: KB.id });
+    await db.taskUpdate(oldMark.id, { notes: BIG, list_id: B.id });
+    // A delete left by a build that didn't record the content at the move.
+    try { rawDb.prepare(`UPDATE tasks SET moved_content = NULL WHERE moved_to = ?`).run(oldMark.id); } catch { /* a build without the column */ }
     if (persist) await persist();
     for (let i = 0; i < 2; i++) await syncAll();
-    check(waiting() === 6, `refused: six old copies wait (${waiting()})`);
+    check(waiting() === 10, `refused: ten old copies wait (${waiting()})`);
 
     // 2. Meanwhile, on a phone: three old copies are edited, three are written
     //    again with the same content. And a task deleted here is edited there.
@@ -192,6 +208,10 @@ async function run(label, api) {
     await sameAgain(srv, old.same, "text/calendar", "END:VTODO");
     await sameAgain(srv, old.sameEv, "text/calendar", "END:VEVENT");
     await sameAgain(srv, old.sam, "text/vcard", "END:VCARD");
+    await sameAgain(srv, old.here2, "text/calendar", "END:VTODO");
+    await sameAgain(srv, old.hereEv, "text/calendar", "END:VEVENT");
+    await sameAgain(srv, old.lee, "text/vcard", "END:VCARD");
+    await sameAgain(srv, old.oldMark, "text/calendar", "END:VTODO");
     await db.taskDelete(gone.id);
     await phoneEdit(srv, old.gone, "text/calendar", /^SUMMARY:Deleted here\r?$/m, "SUMMARY:Deleted here edited there");
 
@@ -203,6 +223,11 @@ async function run(label, api) {
     await db.eventUpdate(sameEv.id, { notes: "" });
     await db.contactUpdate(kim.id, { notes: "short" });
     await db.contactUpdate(sam.id, { notes: "" });
+    // These four were edited here after the move (R4-2).
+    await db.taskUpdate(here2.id, { notes: "edited here after the move" });
+    await db.eventUpdate(hereEv.id, { notes: "edited here after the move" });
+    await db.contactUpdate(lee.id, { notes: "edited here after the move" });
+    await db.taskUpdate(oldMark.id, { notes: "edited here after the move" });
     if (persist) await persist();
     const errors = [];
     for (let i = 0; i < 3; i++) errors.push(...(await syncAll()));
@@ -219,7 +244,19 @@ async function run(label, api) {
     const k2 = await db.contactGet(kim.id);
     check(p2.list_id === B.id && !!p2.caldav_uid && p2.dirty === 0 && m2.list_id === B.id && !!m2.caldav_uid && m2.dirty === 0 && k2.address_book_id === KB.id && !!k2.carddav_uid && k2.dirty === 0, "and the moved copies are stored in their new place");
     const said = errors.filter((e) => /changed on another device/.test(e));
-    check(said.length === 3 && said.some((e) => e.includes("Plan edited on the phone")) && said.some((e) => e.includes("Meeting moved to 4 pm")) && said.some((e) => e.includes("Kim Park")), `the sync says so, once for each (${said.join(" | ") || "nothing said"})`);
+    check(said.length === 4 && said.some((e) => e.includes("Plan edited on the phone")) && said.some((e) => e.includes("Meeting moved to 4 pm")) && said.some((e) => e.includes("Kim Park")) && said.some((e) => e.includes("Older delete")), `the sync says so, once for each (${said.join(" | ") || "nothing said"})`);
+
+    // Only written again there, and the moved copy edited here since: deleted,
+    // no spare copy and nothing said (review of round 4, R4-2).
+    check(!(await onServer(srv, old.here2)) && liveIn("tasks", "list_id", A.id, "title", "Edited here").length === 0, `R4-2: task only written again there, edited here: the old copy is deleted, no spare copy (${liveIn("tasks", "list_id", A.id, "title", "Edited here").length} kept)`);
+    check(!(await onServer(srv, old.hereEv)) && liveIn("events", "list_id", A.id, "title", "Event edited here").length === 0, `R4-2: event only written again there, edited here: the old copy is deleted, no spare copy (${liveIn("events", "list_id", A.id, "title", "Event edited here").length} kept)`);
+    check(!(await onServer(srv, old.lee)) && liveIn("contacts", "address_book_id", KA.id, "fn", "Lee").length === 0, `R4-2: contact only written again there, edited here: the old card is deleted, no spare copy (${liveIn("contacts", "address_book_id", KA.id, "fn", "Lee").length} kept)`);
+    check(!said.some((e) => e.includes("Edited here") || e.includes("Event edited here") || e.includes("Lee")), "R4-2: and nothing is said about them");
+    const h2 = await db.taskGet(here2.id);
+    check(h2.list_id === B.id && !!h2.caldav_uid && h2.notes === "edited here after the move", "R4-2: the moved copy, with the edit made here, is stored in B");
+    // A delete left before the content was recorded: compared as before, so
+    // both copies are kept (a spare copy, nothing lost).
+    check(liveIn("tasks", "list_id", A.id, "title", "Older delete").length === 1 && (await onServer(srv, old.oldMark)), "R4-2: a delete with no recorded content is compared as before: both copies kept");
 
     // Written again with the same content: deleted as planned, no spare copy.
     check(!(await onServer(srv, old.same)) && liveIn("tasks", "list_id", A.id, "title", "Same task").length === 0, "task written again unchanged: the old copy is deleted, no spare copy");
