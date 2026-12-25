@@ -60,6 +60,12 @@
   sync says so. A copy that was only written again with the same content is deleted as before, and an
   item you delete here is still deleted even if it was edited elsewhere. Desktop app and Thunderbird
   add-on.
+- **Fixed: an item moved back next to the copy kept in its old list could never be stored.** After
+  both copies of a task or contact were kept (its old copy was changed on another device while the
+  move waited), moving the moved copy back into its old list or address book failed on every sync
+  ("Create failed", HTTP 412 or 409), and its copy in the other list was never deleted. Now it is
+  stored there under a server name of its own, next to the kept copy, and the copy in the other list
+  is deleted as planned. Desktop app and Thunderbird add-on.
 - **Fixed: changing an event's calendar left a second copy in the old one.** Picking another calendar
   for an event in the event panel kept its server copy in the old calendar, whose next sync brought
   it back. Now the event moves like a task does. Desktop app and Thunderbird add-on.

@@ -31,7 +31,7 @@ import {
   sameEtag,
   clearMovedTo
 } from "./db.js";
-import { parseVCard, parseGroupCard, contactToVCard, displayName, ParsedContact } from "./vcard.js";
+import { parseVCard, parseGroupCard, contactToVCard, cardWithUid, displayName, ParsedContact } from "./vcard.js";
 // Reuse the CalDAV account plumbing: same server credentials + logging.
 import { decryptPassword, syncLog, davFetchFor } from "./caldav.js";
 
@@ -301,6 +301,24 @@ function contactVCard(c: Contact): { uid: string; vcf: string } {
   return contactToVCard(contactToParsed(c), c.raw_vcard || undefined, stableUid(c));
 }
 
+/** The card a contact not yet on the server is sent as: contactVCard, unless
+ *  its address book already holds that UID (`taken`: what the server listed,
+ *  and the live contacts there). A moved contact keeps its card's UID, so after
+ *  both copies were kept (its old card changed on another device after the
+ *  move) moving it back next to that card was refused on every sync (HTTP 409),
+ *  and the delete waiting in the book it came from waited for good
+ *  (independent review 2026-12-24, R4-1). Then the card gets a UID of its own,
+ *  `<id>@tasks-desktop` (or `<id>-2@tasks-desktop`, and so on), written into
+ *  it, and everything else on it stays. */
+function sendableVCard(c: Contact, taken: Set<string>): { uid: string; vcf: string } {
+  const card = contactVCard(c);
+  if (!taken.has(card.uid)) return card;
+  let uid = stableUid(c);
+  for (let n = 2; taken.has(uid); n++) uid = `${c.id}-${n}@tasks-desktop`;
+  // Only the UID line changes in the card that would have been sent.
+  return { uid, vcf: cardWithUid(card.vcf, uid) };
+}
+
 /** The vCards of the live contacts (all, or these ids). */
 export function contactsVCards(ids?: string[]): { id: string; address_book_id: string; uid: string; vcf: string }[] {
   const want = ids ? new Set(ids) : null;
@@ -511,11 +529,16 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
     // Push: local contacts that are new or have unpushed edits.
     const needEtagRefresh: { id: string; href: string; name: string }[] = [];
     const freshLocal = contactsByBook(book.id);
+    // UIDs this address book already holds: what the server listed, and the
+    // live contacts here (R4-1, see sendableVCard).
+    const takenUids = new Set<string>([...remoteUids, ...groupRemoteUids]);
+    for (const c of freshLocal) if (c.carddav_uid) takenUids.add(c.carddav_uid);
     for (const local of freshLocal) {
       if (!local.carddav_uid) {
         // Its raw card (saved whole by the clean-up tools, or imported) goes
         // along so lines Daynizer doesn't model, photos too, reach the server.
-        const { uid, vcf } = contactVCard(local);
+        const { uid, vcf } = sendableVCard(local, takenUids);
+        takenUids.add(uid);
         const filename = `${uid}.vcf`;
         const href = `${url}${filename}`;
         try {

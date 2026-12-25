@@ -10,6 +10,10 @@
 // whose etag changed with no change in content is still deleted, and a real
 // delete still wins over an edit on another device. Tasks, events and
 // contacts, desktop app and add-on.
+// Review of round 4, R4-1 (step 4): a task or contact moved back next to the
+// copy kept in its old list or book is stored there under a UID of its own
+// (before, the server refused it on every sync and the delete it left in the
+// other list waited for good).
 // One throwaway Radicale server over https per run. Never touches a real server.
 // Run from the repo root: node scripts/test-moved-copy-edited.mjs
 import { build } from "rolldown";
@@ -229,6 +233,38 @@ async function run(label, api) {
     // And it stays that way.
     const again = await syncAll();
     check(again.length === 0 && liveIn("tasks", "list_id", A.id, "title", "Plan edited on the phone").length === 1 && liveIn("contacts", "address_book_id", KA.id, "fn", "Kim Park").length === 1 && waiting() === 0, `one more sync: no errors, the same copies (${again.join("; ") || "no errors"})`);
+
+    // 4. The moved copies go back to their old list and address book, next to
+    //    the copies kept there (review of round 4, R4-1). The task and the
+    //    contact still carry the UID of the kept copy, so the server refused
+    //    them under it on every sync, and the deletes in B and KB waited for
+    //    good. Now they get a UID of their own; a subtask made in B goes along
+    //    and names its parent by that UID.
+    const pack = await db.taskCreate({ list_id: B.id, title: "Pack", parent_id: plan.id });
+    if (persist) await persist();
+    await syncAll();
+    const inB = { plan: (await db.taskGet(plan.id)).caldav_href, pack: (await db.taskGet(pack.id)).caldav_href, meet: (await db.eventGet(meet.id)).caldav_href, kim: (await db.contactGet(kim.id)).carddav_href };
+    check(!!inB.plan && !!inB.pack && !!inB.meet && !!inB.kim, "R4-1: the moved copies and a new subtask are stored in B and KB");
+    const keptUid = keptPlan[0].caldav_uid;
+    await db.taskUpdate(plan.id, { list_id: A.id });
+    await db.eventUpdate(meet.id, { list_id: A.id });
+    await db.contactUpdate(kim.id, { address_book_id: KA.id });
+    if (persist) await persist();
+    const back = [];
+    for (let i = 0; i < 3; i++) back.push(...(await syncAll()));
+    const p3 = await db.taskGet(plan.id);
+    const s3 = await db.taskGet(pack.id);
+    const m3 = await db.eventGet(meet.id);
+    const k3 = await db.contactGet(kim.id);
+    check(back.length === 0, `R4-1: moving them back gives no errors (${back.join("; ") || "no errors"})`);
+    check(p3.list_id === A.id && !!p3.caldav_uid && p3.caldav_uid !== keptUid && p3.dirty === 0 && (await onServer(srv, p3.caldav_href)), `R4-1: the task moved back is stored in A under a UID of its own (${p3.caldav_uid})`);
+    check(s3.list_id === A.id && s3.parent_id === plan.id && !!s3.caldav_uid && s3.dirty === 0 && (await serverText(srv, s3.caldav_href)).replace(/\r?\n[ \t]/g, "").match(/^RELATED-TO[^:\r\n]*:(.*?)\r?$/m)?.[1] === p3.caldav_uid,"R4-1: its subtask went along and names it as its parent, not the kept copy");
+    check(m3.list_id === A.id && !!m3.caldav_uid && m3.dirty === 0, "R4-1: the event moved back is stored in A");
+    check(k3.address_book_id === KA.id && !!k3.carddav_uid && k3.carddav_uid !== keptKim[0].carddav_uid && k3.dirty === 0 && (await serverText(srv, k3.carddav_href)).includes(`UID:${k3.carddav_uid}`), `R4-1: the contact moved back is stored in KA under a UID of its own (${k3.carddav_uid})`);
+    check(!(await onServer(srv, inB.plan)) && !(await onServer(srv, inB.pack)) && !(await onServer(srv, inB.meet)) && !(await onServer(srv, inB.kim)) && waiting() === 0, `R4-1: the deletes waiting in B and KB went out (${waiting()} waiting)`);
+    check(liveIn("tasks", "list_id", A.id, "title", "Plan edited on the phone").length === 1 && (await serverText(srv, old.plan)).includes("edited on the phone") && liveIn("contacts", "address_book_id", KA.id, "fn", "Kim Park").length === 1 && (await serverText(srv, old.kim)).includes("Kim Park"), "R4-1: the kept copies are untouched");
+    const quiet = await syncAll();
+    check(quiet.length === 0 && waiting() === 0 && (await db.taskGet(plan.id)).dirty === 0 && (await db.contactGet(kim.id)).dirty === 0, `R4-1: one more sync is quiet (${quiet.join("; ") || "no errors"})`);
   } finally {
     await srv.stop();
   }

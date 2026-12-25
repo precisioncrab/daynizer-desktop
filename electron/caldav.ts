@@ -62,14 +62,36 @@ export function syncLog(line: string) {
 /** The UID a task uses on the server -- its stored caldav_uid once synced, else
  *  the same deterministic fallback taskToVTodo would generate. Used to fill a
  *  subtask's RELATED-TO with its PARENT's UID. */
-function effectiveUid(t: Task): string {
-  return t.caldav_uid || `${t.id}@tasks-desktop`;
+function effectiveUid(t: Task, firstSend?: Map<string, string>): string {
+  return t.caldav_uid || firstSend?.get(t.id) || `${t.id}@tasks-desktop`;
 }
 /** The parent's server UID for a subtask, or undefined if it has no parent. */
-function parentUidFor(t: Task): string | undefined {
+function parentUidFor(t: Task, firstSend?: Map<string, string>): string | undefined {
   if (!t.parent_id) return undefined;
   const p = taskGet(t.parent_id);
-  return p ? effectiveUid(p) : undefined;
+  return p ? effectiveUid(p, firstSend) : undefined;
+}
+/** The UID each task not yet on the server is sent under: its own
+ *  `<id>@tasks-desktop`, unless this calendar already holds that UID (the
+ *  server listed it in this sync, or another live task here has it). That
+ *  happens when a moved task comes back to a list where its old copy was kept
+ *  (both copies kept, after an edit on another device): the server refused the
+ *  upload under that name on every sync, and the delete waiting in the list it
+ *  came from waited for good (independent review 2026-12-24, R4-1). Then it
+ *  gets `<id>-2@tasks-desktop` (or -3, and so on): the same on every sync until
+ *  it is stored, so a subtask sent before or after it names it as its parent. */
+function firstSendUids(tasks: Task[], listed: Set<string>): Map<string, string> {
+  const taken = new Set(listed);
+  for (const t of tasks) if (!t.deleted && t.caldav_uid) taken.add(t.caldav_uid);
+  const out = new Map<string, string>();
+  for (const t of tasks) {
+    if (t.deleted || t.caldav_uid) continue;
+    let uid = `${t.id}@tasks-desktop`;
+    for (let n = 2; taken.has(uid); n++) uid = `${t.id}-${n}@tasks-desktop`;
+    taken.add(uid);
+    out.set(t.id, uid);
+  }
+  return out;
 }
 /** Map a RELATED-TO parent UID (from a pulled VTODO) back to a local task id.
  *  Matches either the parent's stored caldav_uid or its deterministic local
@@ -1299,8 +1321,9 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
     // not just the objects parseVTodo accepted, so a task the parser can't read is
     // never mistaken for a deleted one. Runs before the push, so tasks created in
     // this round (no uid yet) can't be pruned.
+    // Also what the push below checks a new task's UID against (R4-1).
+    const presentUids = new Set<string>(remoteByUid.keys());
     {
-      const presentUids = new Set<string>(remoteByUid.keys());
       for (const obj of objects) {
         const unfolded = (obj.data || "").replace(/\r?\n[ \t]/g, "");
         for (const m of unfolded.matchAll(/^UID(?:;[^:\r\n]*)?:(.*)$/gim)) presentUids.add(m[1].trim());
@@ -1347,6 +1370,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
     // next sync doesn't mistake our own upload for a remote change.
     const needEtagRefresh: { id: string; href: string; title: string }[] = [];
     const freshLocalTasks = tasksByList(list.id);
+    const firstSend = firstSendUids(freshLocalTasks, presentUids);
     let tPushIdx = 0;
     for (const local of freshLocalTasks) {
       if ((tPushIdx++ % 20) === 0) await yieldTick();
@@ -1357,9 +1381,10 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
         // parent computes the parent's RELATED-TO via effectiveUid() → the same
         // `${parentId}@tasks-desktop`, and when the parent is pushed here it lands
         // on that exact uid instead of a random one that would never match.
-        const uid = effectiveUid(local);
+        // `firstSend` holds it, or another when this calendar has it (R4-1).
+        const uid = effectiveUid(local, firstSend);
         const offsets = remindersForOwner("task", local.id).map((r) => r.offset_minutes);
-        const { ics } = taskToVTodo(local, uid, offsets, parentUidFor(local));
+        const { ics } = taskToVTodo(local, uid, offsets, parentUidFor(local, firstSend));
         const filename = `${uid}.ics`;
         try {
           const created = await client.createCalendarObject({
@@ -1394,7 +1419,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
           // comparing a null remote etag skipped this row on every future sync,
           // and pruneMissing skips dirty rows, so the edit could never escape.
           const offsets = remindersForOwner("task", local.id).map((r) => r.offset_minutes);
-          const { ics } = taskToVTodo(local, local.caldav_uid, offsets, parentUidFor(local));
+          const { ics } = taskToVTodo(local, local.caldav_uid, offsets, parentUidFor(local, firstSend));
           const filename = `${local.caldav_uid}.ics`;
           try {
             const created = await client.createCalendarObject({
@@ -1423,7 +1448,7 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
           continue;
         }
         const offsets = remindersForOwner("task", local.id).map((r) => r.offset_minutes);
-        const { ics } = taskToVTodo(local, undefined, offsets, parentUidFor(local));
+        const { ics } = taskToVTodo(local, undefined, offsets, parentUidFor(local, firstSend));
         // The address the server listed in this sync, not the stored one, which
         // can name a port the built-in server no longer uses (code review
         // 2026-12-24, finding 1); recorded so later syncs use it too.
