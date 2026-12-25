@@ -277,6 +277,7 @@ declare global {
         export: (id: string) => Promise<{ ok: boolean; canceled?: boolean; count?: number; path?: string }>;
         merge: (sourceId: string, targetId: string) => Promise<{ tasks: number; events: number }>;
         rowCount: (id: string) => Promise<number>;
+        waitingMoves: (id: string) => Promise<number>;
       };
       /** File > Back up everything: every list as .ics; saving the .zip (desktop: a save dialog; add-on: a download). */
       backup: {
@@ -308,6 +309,8 @@ declare global {
       /** Absent in the Thunderbird add-on shim -- always optional-chain. */
       addressbooks?: {
         all: () => Promise<AddressBook[]>;
+        /** Contacts moved out of this book whose new card isn't stored yet. */
+        waitingMoves: (id: string) => Promise<number>;
         create: (name: string, color?: string) => Promise<AddressBook>;
         update: (id: string, patch: Partial<AddressBook>) => Promise<AddressBook>;
         delete: (id: string) => Promise<void>;
@@ -386,6 +389,9 @@ declare global {
         sync: (accountId: string, only?: { listId?: string; bookId?: string }) => Promise<{ listId: string; pulled: number; pushed: number; errors: string[]; wentLocal?: string }[]>;
         createServerCalendar: (accountId: string, name: string, existingListId?: string) => Promise<TaskList>;
         deleteServerCalendar: (accountId: string, calendarUrl: string) => Promise<void>;
+        /** How many items the calendar holds on the server, of any kind
+         *  (Merge into asks before it deletes the source, R5-2). */
+        serverCalendarItemCount: (accountId: string, calendarUrl: string) => Promise<number>;
         /** Auto-create default collections (Calendar / Contacts) on a server
          *  that has none yet. No-op where collections already exist. Absent in
          *  the add-on shim -- optional-chain. */

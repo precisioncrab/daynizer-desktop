@@ -1,7 +1,9 @@
 // Throwaway Radicale servers for tests: each gets its own temp folder, plain-text
 // htpasswd users, owner_only rights, a free port on 127.0.0.1 and plain http.
 // Uses the frozen bundled server (server/dist/daynizer-radicale) when it's
-// there, else server/.venv's radicale. Never points at a real server.
+// there, else server/.venv's radicale. DAYNIZER_RADICALE (the path to a
+// radicale program) overrides both, so a worktree without its own server build
+// can run the tests. Never points at a real server.
 //
 //   const srv = await startRadicale({ users: { src: "pw" }, maxContentLength: 20000 });
 //   srv.url  -> "http://127.0.0.1:PORT/"  (tls: true -> "https://", self-signed)
@@ -45,7 +47,7 @@ async function waitUp(port, ms = 15000) {
 }
 
 export async function startRadicale({ users, maxContentLength, tls } = {}) {
-  const bin = existsSync(frozen) ? frozen : venvRadicale;
+  const bin = process.env.DAYNIZER_RADICALE || (existsSync(frozen) ? frozen : venvRadicale);
   if (!existsSync(bin)) throw new Error("No Radicale found: build server/dist or create server/.venv");
   const dir = mkdtempSync(join(tmpdir(), "daynizer-radicale-test-"));
   const coll = join(dir, "collections");

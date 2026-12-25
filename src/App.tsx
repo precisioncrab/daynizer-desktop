@@ -16,6 +16,8 @@ import ImportVCardModal from "./components/ImportVCardModal";
 import CopyToModal, { type CopyRequest } from "./components/CopyToModal";
 import RestoreBackupModal from "./components/RestoreBackupModal";
 import { loadHiddenLists, storeHiddenLists } from "./listsHidden";
+import { isKeptBoth } from "./syncNotices";
+import { mergeSourceKept } from "./mergeSource";
 import ContactsSidebar, { CleanupItem } from "./components/ContactsSidebar";
 import ContactDetailPanel from "./components/ContactDetailPanel";
 import { ContactFilter, LabelColors, contactCategories, contactGroupLabels, contactLabels, dropFromFilter, filterBooks, filterFirstBook, filterHas, toggleInFilter } from "./contactUtils";
@@ -1163,8 +1165,14 @@ export default function App() {
   async function deleteBook(b: AddressBook) {
     const n = contacts.filter((c) => c.address_book_id === b.id && !c.deleted).length;
     const linked = !!(b.carddav_account_id && b.carddav_addressbook_url);
+    // Contacts moved out of it whose new book hasn't stored them yet: their
+    // only server card is in this book (independent review 2026-12-24, S4).
+    const waiting = linked ? await (window.api.addressbooks?.waitingMoves?.(b.id) ?? Promise.resolve(0)).catch(() => 0) : 0;
+    const waitNote = waiting > 0
+      ? ` ${waiting} contact${waiting === 1 ? "" : "s"} moved out of it ${waiting === 1 ? "hasn't" : "haven't"} reached ${waiting === 1 ? "its" : "their"} new address book on the server yet: ${waiting === 1 ? "its only server card is" : "their only server cards are"} in this one and would be deleted with it. Sync first and check the sync errors.`
+      : "";
     const confirmMsg = linked
-      ? `Delete "${b.name}" and its ${n} contact(s)? This also removes it from the server.`
+      ? `Delete "${b.name}" and its ${n} contact(s)? This also removes it from the server.${waitNote}`
       : `Delete "${b.name}" and its ${n} contact(s)? This is a local-only address book.`;
     if (!window.confirm(confirmMsg)) return;
     if (linked) {
@@ -1555,9 +1563,11 @@ export default function App() {
   }
 
   /** Right-click a list, Merge into… (2026-11-14). Moves every task and event,
-   *  syncs both accounts (the old server copies are deleted, new ones made on
-   *  the target), then deletes the emptied list, and its calendar on the server,
-   *  only once nothing is left waiting to be removed there. */
+   *  syncs the target's account first and then the source's (new copies made on
+   *  the target; an old server copy is deleted only once its new copy is stored,
+   *  see movedCopyStored), then deletes the emptied list, and its calendar on
+   *  the server, only once nothing is left waiting to be removed there (Fable
+   *  review 2026-12-16, finding 3). */
   async function mergeList(sourceId: string, targetId: string) {
     const source = lists.find((l) => l.id === sourceId);
     const target = lists.find((l) => l.id === targetId);
@@ -1568,16 +1578,36 @@ export default function App() {
       setSyncMsg(`Moved ${moved.tasks} task(s) and ${moved.events} event(s) into "${target.name}", syncing…`);
       await loadTasks();
       await loadEvents();
-      const accountIds = [...new Set([source.caldav_account_id, target.caldav_account_id].filter(Boolean))] as string[];
+      // The target first, so its new copies are stored before the source's old
+      // ones may be deleted; the source again when both are on one account and
+      // its list came first in that sync.
+      const accountIds = [...new Set([target.caldav_account_id, source.caldav_account_id].filter(Boolean))] as string[];
+      // What these syncs say when they keep both copies of an item changed on
+      // another device after the move: shown here, since the copy kept is in
+      // the list being merged (review of round 4, minor).
+      const kept: string[] = [];
+      const note = (res: { errors: string[] }[]) => { for (const r of res) for (const e of r.errors) if (isKeptBoth(e) && !kept.includes(e)) kept.push(e); };
       for (const id of accountIds) {
-        try { await window.api.accounts.sync(id); } catch { /* checked below: the list stays if anything is left */ }
+        try { note(await window.api.accounts.sync(id)); } catch { /* checked below: the list stays if anything is left */ }
+      }
+      if (source.caldav_account_id && (await window.api.lists.rowCount(sourceId)) > 0) {
+        try { note(await window.api.accounts.sync(source.caldav_account_id)); } catch { /* checked below */ }
       }
       if ((await window.api.lists.rowCount(sourceId)) === 0) {
-        await deleteList(sourceId);
-        msg = `Merged "${source.name}" into "${target.name}".`;
+        // Nothing left here; the server is asked too, since deleting the
+        // calendar deletes what Daynizer doesn't show (R5-2).
+        const keptMsg = await mergeSourceKept(source, target.name, (a, u) => window.api.accounts.serverCalendarItemCount(a, u));
+        if (keptMsg) msg = keptMsg;
+        else {
+          await deleteList(sourceId);
+          msg = `Merged "${source.name}" into "${target.name}".`;
+        }
       } else {
-        msg = `Moved into "${target.name}". "${source.name}" is kept until its old copies are removed from the server: sync again, then delete it.`;
+        // Not "then delete it": deleting the list deletes what is in it, and an
+        // item kept there by the sync (above) is the only copy of its edits.
+        msg = `Moved into "${target.name}". "${source.name}" is kept, and its old copies stay on the server, until "${target.name}" has stored every item (check the sync errors). Sync again later, and check what is left in "${source.name}" before you delete it: an item changed on another device after the move stays there.`;
       }
+      if (kept.length) msg += ` ${kept.join(" ")}`;
       if (mainView !== "calendar" && mainView !== "contacts") changeScope([targetId]);
     } catch (err: any) {
       msg = `Merge failed: ${err?.message || err}`;
@@ -1586,7 +1616,7 @@ export default function App() {
     await loadTasks();
     await loadEvents();
     setSyncMsg(msg);
-    setTimeout(() => setSyncMsg(null), 8000);
+    setTimeout(() => setSyncMsg(null), msg.length > 300 ? 20000 : 8000);
   }
 
   /** Right-click a local list, Sync to server… (2026-11-14): make a calendar

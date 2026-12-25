@@ -335,3 +335,18 @@ export function contactToVCard(c: ParsedContact, rawVCard?: string, fallbackUid?
 
   return { uid, vcf: comp.toString() };
 }
+
+/** The same card under another UID: only its UID line changes. */
+export function cardWithUid(vcf: string, uid: string): string {
+  try {
+    const comp = new ICAL.Component(ICAL.parse(vcf));
+    comp.updatePropertyWithValue("uid", uid);
+    return comp.toString();
+  } catch {
+    // A card ical.js can't read whole: change the line as text.
+    const unfolded = vcf.replace(/\r?\n[ \t]/g, "");
+    return /^UID[;:]/im.test(unfolded)
+      ? unfolded.replace(/^UID[;:].*$/im, `UID:${uid}`)
+      : unfolded.replace(/^BEGIN:VCARD(?=\r?$)/im, `BEGIN:VCARD\r\nUID:${uid}`);
+  }
+}

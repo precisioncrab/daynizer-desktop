@@ -286,6 +286,12 @@ export interface ParsedVEvent {
   exdates: string[];
   /** Per-occurrence overrides (VEVENTs carrying a RECURRENCE-ID). */
   overrides: EventOverride[];
+  /** Any VEVENT of the resource (master or override) has an ORGANIZER or an
+   *  ATTENDEE: a meeting, which a server that schedules (RFC 6638) cancels for
+   *  the attendees, or declines for the organizer, when it is deleted. Daynizer
+   *  doesn't model either, so a move keeps such an old copy instead of
+   *  deleting it (review of round 5, R5-1). */
+  meeting: boolean;
 }
 
 /** Builds an iCalendar VEVENT string from a local event, for pushing to
@@ -437,7 +443,8 @@ export function parseVEvent(ics: string): ParsedVEvent | null {
       tags,
       reminderOffsets: extractReminderOffsets(master),
       exdates,
-      overrides
+      overrides,
+      meeting: vevents.some((v) => !!v.getFirstProperty("organizer") || !!v.getFirstProperty("attendee"))
     };
   } catch (err) {
     console.error("Failed to parse VEVENT", err);

@@ -17,6 +17,7 @@ const api = {
     delete: (id: string) => ipcRenderer.invoke("lists:delete", id),
     merge: (sourceId: string, targetId: string) => ipcRenderer.invoke("lists:merge", sourceId, targetId),
     rowCount: (id: string) => ipcRenderer.invoke("lists:rowCount", id),
+    waitingMoves: (id: string) => ipcRenderer.invoke("lists:waitingMoves", id),
     export: (id: string) => ipcRenderer.invoke("lists:export", id)
   },
   backup: {
@@ -41,6 +42,7 @@ const api = {
   },
   addressbooks: {
     all: () => ipcRenderer.invoke("addressbooks:all"),
+    waitingMoves: (id: string) => ipcRenderer.invoke("addressbooks:waitingMoves", id),
     create: (name: string, color?: string) => ipcRenderer.invoke("addressbooks:create", name, color),
     update: (id: string, patch: any) => ipcRenderer.invoke("addressbooks:update", id, patch),
     delete: (id: string) => ipcRenderer.invoke("addressbooks:delete", id),
@@ -98,6 +100,7 @@ const api = {
     createServerCalendar: (accountId: string, name: string, existingListId?: string) =>
       ipcRenderer.invoke("accounts:createServerCalendar", accountId, name, existingListId),
     deleteServerCalendar: (accountId: string, calendarUrl: string) => ipcRenderer.invoke("accounts:deleteServerCalendar", accountId, calendarUrl),
+    serverCalendarItemCount: (accountId: string, calendarUrl: string) => ipcRenderer.invoke("accounts:serverCalendarItemCount", accountId, calendarUrl),
     bootstrapDefaults: (accountId: string) => ipcRenderer.invoke("accounts:bootstrapDefaults", accountId)
   },
   // Built-in sync server (Phase B2). status()/info() read current state; info()

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { CaldavAccountPublic, CopyAllItem, CopyOutcome, CopyPlan, CopyProgress, DavKind } from "../types";
+import { isKeptBoth } from "../syncNotices";
 
 /** Copy to... (2026-11-20). Copies a list (calendar) or address book from one
  *  server account to another, server to server (electron/davcopy.ts): the
@@ -145,10 +146,19 @@ export default function CopyToModal({ request, accounts, onClose, onCopied }: Pr
         // Copying one list or address book: sync just it (much faster than the whole account).
         const only = request.mode === "one" ? (request.kind === "calendar" ? { listId: request.sourceId } : { bookId: request.sourceId }) : undefined;
         const res = await window.api.accounts.sync(request.sourceAccountId, only);
-        const errs = res.flatMap((r) => r.errors ?? []);
+        const all = res.flatMap((r) => r.errors ?? []);
+        // "Both copies are kept" is a notice, not a change that failed: both
+        // copies are on the server (review of round 4, minor).
+        const errs = all.filter((e) => !isKeptBoth(e));
+        const kept = all.filter(isKeptBoth);
+        const parts: string[] = [];
         if (errs.length) {
-          setSyncNote(`Before copying, the sync of ${sourceLabel} reported: ${errs.slice(0, 3).join("; ")}${errs.length > 3 ? ` (and ${errs.length - 3} more)` : ""}. A change it couldn't send to the server isn't in the copy.`);
+          parts.push(`Before copying, the sync of ${sourceLabel} reported: ${errs.slice(0, 3).join("; ")}${errs.length > 3 ? ` (and ${errs.length - 3} more)` : ""}. A change it couldn't send to the server isn't in the copy.`);
         }
+        if (kept.length) {
+          parts.push(`${errs.length ? "It also said" : `Before copying, the sync of ${sourceLabel} said`}: ${kept.slice(0, 3).join(" ")}${kept.length > 3 ? ` (and ${kept.length - 3} more)` : ""} That is not an error: nothing was lost, and both copies are on the server.`);
+        }
+        if (parts.length) setSyncNote(parts.join(" "));
       } catch (e: any) {
         setSyncNote(`Before copying, ${sourceLabel} couldn't sync (${e?.message || e}), so changes made here since its last sync aren't in the copy.`);
       } finally {

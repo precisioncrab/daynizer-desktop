@@ -38,8 +38,11 @@ if os.path.exists(path):
 lines.append(user + ":" + bcrypt.hashpw(pw.encode("utf-8"), bcrypt.gensalt()).decode("ascii"))
 with open(path, "w", encoding="utf-8", newline="\n") as f:
     f.write("\n".join(lines) + "\n")
+# Owned by the owner of the config folder (not root), group radicale (gid 2999 in the
+# image), so Radicale reads it and no other account on the box does (code
+# review 2026-12-24, finding 5; it was 0644).
 st = os.stat("/cfg")
-os.chown(path, st.st_uid, st.st_gid)   # owned like the config folder, not by root
-os.chmod(path, 0o644)                  # Radicale (uid 2999) must read it
+os.chown(path, st.st_uid, 2999)
+os.chmod(path, 0o640)
 print("Saved %s in config/users" % user)
 '

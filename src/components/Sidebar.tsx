@@ -364,7 +364,7 @@ export default function Sidebar({
                       onClick: () => {
                         const src = listMenu.list;
                         const msg = src.caldav_account_id
-                          ? `Move every task and event from "${src.name}" into "${l.name}", then delete "${src.name}" here and its calendar on the server?`
+                          ? `Move every task and event from "${src.name}" into "${l.name}", then delete "${src.name}" here and its calendar on the server? If that calendar still holds anything Daynizer doesn't show (items it can't read, notes from another app), "${src.name}" and its calendar are kept, and Daynizer says so.`
                           : `Move every task and event from "${src.name}" into "${l.name}", then delete "${src.name}"?`;
                         if (confirm(msg)) onMergeList(src.id, l.id);
                       }
@@ -411,12 +411,20 @@ export default function Sidebar({
             {
               label: "Delete",
               danger: true,
-              onClick: () => {
-                const msg = listMenu.list.caldav_account_id
-                  ? `Delete "${listMenu.list.name}"? This removes the list and its tasks from Daynizer and from the server. This can't be undone.`
-                  : `Delete "${listMenu.list.name}"? This removes the list and its tasks from Daynizer. This can't be undone.`;
+              onClick: async () => {
+                const list = listMenu.list;
+                // Items moved out of this list (Merge into, a move) whose new
+                // list hasn't stored them yet: their only server copy is in this
+                // calendar (independent review 2026-12-24, S4).
+                const waiting = list.caldav_account_id ? await window.api.lists.waitingMoves(list.id).catch(() => 0) : 0;
+                const waitNote = waiting > 0
+                  ? ` ${waiting} item${waiting === 1 ? "" : "s"} moved out of it ${waiting === 1 ? "hasn't" : "haven't"} reached ${waiting === 1 ? "its" : "their"} new list on the server yet: ${waiting === 1 ? "its only server copy is" : "their only server copies are"} in this calendar and would be deleted with it. Sync first and check the sync errors.`
+                  : "";
+                const msg = list.caldav_account_id
+                  ? `Delete "${list.name}"? This removes the list, its tasks and its events from Daynizer, and deletes its whole calendar on the server with everything in it, also items Daynizer doesn't show.${waitNote} This can't be undone.`
+                  : `Delete "${list.name}"? This removes the list and its tasks from Daynizer. This can't be undone.`;
                 if (confirm(msg)) {
-                  onDeleteList(listMenu.list.id);
+                  onDeleteList(list.id);
                 }
               }
             }

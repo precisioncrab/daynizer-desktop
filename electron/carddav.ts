@@ -20,11 +20,22 @@ import {
   contactGroupsPruneMissing,
   accountExists,
   getDb,
-  hrefInCollection
+  deleteTargetHref,
+  sharesServerItem,
+  uploadPatch,
+  keepDirty,
+  stillDeleted,
+  broughtBackDuringDelete,
+  movedContactStored,
+  contactGet,
+  sameEtag,
+  clearMovedTo,
+  movedSnapshot,
+  waitingMoveFrom
 } from "./db.js";
-import { parseVCard, parseGroupCard, contactToVCard, displayName, ParsedContact } from "./vcard.js";
+import { parseVCard, parseGroupCard, contactToVCard, cardWithUid, displayName, ParsedContact } from "./vcard.js";
 // Reuse the CalDAV account plumbing: same server credentials + logging.
-import { decryptPassword, syncLog, davFetchFor } from "./caldav.js";
+import { decryptPassword, syncLog, davFetchFor, refusedMoveMessage, unreadMoveMessage, leftUnreadCopyMessage } from "./caldav.js";
 
 /** Compare two object URLs by path only (servers report absolute or relative). */
 function samePath(a: string, b: string): boolean {
@@ -292,6 +303,24 @@ function contactVCard(c: Contact): { uid: string; vcf: string } {
   return contactToVCard(contactToParsed(c), c.raw_vcard || undefined, stableUid(c));
 }
 
+/** The card a contact not yet on the server is sent as: contactVCard, unless
+ *  its address book already holds that UID (`taken`: what the server listed,
+ *  and the live contacts there). A moved contact keeps its card's UID, so after
+ *  both copies were kept (its old card changed on another device after the
+ *  move) moving it back next to that card was refused on every sync (HTTP 409),
+ *  and the delete waiting in the book it came from waited for good
+ *  (independent review 2026-12-24, R4-1). Then the card gets a UID of its own,
+ *  `<id>@tasks-desktop` (or `<id>-2@tasks-desktop`, and so on), written into
+ *  it, and everything else on it stays. */
+function sendableVCard(c: Contact, taken: Set<string>): { uid: string; vcf: string } {
+  const card = contactVCard(c);
+  if (!taken.has(card.uid)) return card;
+  let uid = stableUid(c);
+  for (let n = 2; taken.has(uid); n++) uid = `${c.id}-${n}@tasks-desktop`;
+  // Only the UID line changes in the card that would have been sent.
+  return { uid, vcf: cardWithUid(card.vcf, uid) };
+}
+
 /** The vCards of the live contacts (all, or these ids). */
 export function contactsVCards(ids?: string[]): { id: string; address_book_id: string; uid: string; vcf: string }[] {
   const want = ids ? new Set(ids) : null;
@@ -309,10 +338,31 @@ export function contactSaveVCard(id: string, vcf: string): Contact {
   return contactUpdate(id, { ...parsedToFields(p), raw_vcard: vcf });
 }
 
-/** A new contact from a whole vCard, in this address book. */
+/** A new contact from a whole vCard, in this address book. A card whose UID is
+ *  that of a contact deleted here whose server delete hasn't gone out yet (what
+ *  the clean-up tools' Undo makes again) brings that contact back instead: same
+ *  id, same server copy, the card saved onto it as an edit. A new contact there
+ *  left the old one to delete the server's card at the next sync while the new
+ *  one was refused, then sent under another name (Fable review 2026-12-16). */
 export function contactCreateFromVCard(bookId: string, vcf: string): Contact {
   const p = parseVCard(vcf);
   if (!p) throw new Error("That isn't a vCard Daynizer can read.");
+  const gone = p.uid
+    ? (getDb()
+        .prepare(
+          `SELECT id FROM contacts c WHERE address_book_id = ? AND carddav_uid = ? AND deleted = 1 AND carddav_href IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM contacts l WHERE l.address_book_id = c.address_book_id AND l.carddav_uid = c.carddav_uid AND l.deleted = 0)
+           ORDER BY updated_at DESC LIMIT 1`
+        )
+        .get(bookId, p.uid) as { id: string } | undefined)
+    : undefined;
+  if (gone) {
+    // That delete may be one a move left (moved_to): the row brought back is
+    // a contact of its own now, so a later delete of it doesn't wait for the
+    // moved copy (independent review 2026-12-24, round 4).
+    getDb().prepare(`UPDATE contacts SET moved_to = NULL, moved_content = NULL WHERE id = ?`).run(gone.id);
+    return contactUpdate(gone.id, { ...parsedToFields(p), raw_vcard: vcf, deleted: 0 } as Partial<Contact>);
+  }
   return contactCreate({ address_book_id: bookId, ...parsedToFields(p), raw_vcard: vcf });
 }
 
@@ -429,7 +479,15 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
     for (const [uid, remote] of remoteByUid) {
       if ((pullIdx++ % 20) === 0) await yieldTick();
       const parsed = remote.parsed;
-      const local = localByUid.get(uid);
+      // Read the row again: the user may have edited it since the list above was
+      // read (the sync lets the app answer between items), and an overwrite must
+      // see that edit (Fable review 2026-12-16, finding 6). Gone meanwhile: skip it.
+      const seen = localByUid.get(uid);
+      const local = seen ? contactGet(seen.id) : undefined;
+      // Moved to another book since, or its server identity changed: it isn't
+      // this card here any more, so leave it be (independent review 2026-12-24,
+      // M2). Its tombstone, if any, is in the list above next time.
+      if (seen && (!local || local.address_book_id !== book.id || local.carddav_uid !== uid)) continue;
       if (local?.deleted) continue;
       if (!local) {
         contactCreate({
@@ -473,25 +531,31 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
     // Push: local contacts that are new or have unpushed edits.
     const needEtagRefresh: { id: string; href: string; name: string }[] = [];
     const freshLocal = contactsByBook(book.id);
+    // UIDs this address book already holds: what the server listed, and the
+    // live contacts here (R4-1, see sendableVCard).
+    const takenUids = new Set<string>([...remoteUids, ...groupRemoteUids]);
+    for (const c of freshLocal) if (c.carddav_uid) takenUids.add(c.carddav_uid);
     for (const local of freshLocal) {
       if (!local.carddav_uid) {
         // Its raw card (saved whole by the clean-up tools, or imported) goes
         // along so lines Daynizer doesn't model, photos too, reach the server.
-        const { uid, vcf } = contactVCard(local);
+        const { uid, vcf } = sendableVCard(local, takenUids);
+        takenUids.add(uid);
         const filename = `${uid}.vcf`;
         const href = `${url}${filename}`;
         try {
           const resp = await client.createVCard({ addressBook: { url } as any, vCardString: vcf, filename });
           assertStored(resp);
           const etag = resp.headers?.get?.("etag") || null;
-          contactUpdate(local.id, { carddav_uid: uid, carddav_href: href, carddav_etag: etag, raw_vcard: vcf } as Partial<Contact>);
+          contactUpdate(local.id, uploadPatch("contacts", local, { carddav_uid: uid, carddav_href: href, carddav_etag: etag, raw_vcard: vcf }) as Partial<Contact>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, name: local.fn });
           remoteUids.add(uid);
           syncLog(`pushed new contact "${local.fn}" (${uid})${etag ? "" : ", no etag in response"}`);
           result.pushed++;
         } catch (err: any) {
           syncLog(`push create FAILED for contact "${local.fn}": ${err?.message || err}`);
-          result.errors.push(`Create failed for "${local.fn}": ${err?.message || err}`);
+          const from = waitingMoveFrom("contacts", local.id);
+          result.errors.push(from ? refusedMoveMessage(local.fn, book.name, from, err) : `Create failed for "${local.fn}": ${err?.message || err}`);
         }
       } else {
         if (!local.dirty) continue;
@@ -507,7 +571,7 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
             const resp = await client.createVCard({ addressBook: { url } as any, vCardString: vcf, filename });
             assertStored(resp);
             const etag = resp.headers?.get?.("etag") || null;
-            contactUpdate(local.id, { carddav_href: href, carddav_etag: etag, raw_vcard: vcf } as Partial<Contact>);
+            contactUpdate(local.id, uploadPatch("contacts", local, { carddav_href: href, carddav_etag: etag, raw_vcard: vcf }) as Partial<Contact>);
             if (!etag) needEtagRefresh.push({ id: local.id, href, name: local.fn });
             remoteUids.add(local.carddav_uid);
             syncLog(`re-created missing contact "${local.fn}" (${local.carddav_uid}) to unwedge a dirty edit`);
@@ -523,12 +587,15 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
           continue;
         }
         const { vcf } = contactToVCard(contactToParsed(local), local.raw_vcard);
-        const href = local.carddav_href || remote?.url || "";
+        // The address the server listed in this sync, not the stored one, which
+        // can name a port the built-in server no longer uses (code review
+        // 2026-12-24, finding 1); recorded so later syncs use it too.
+        const href = remote.url || local.carddav_href || "";
         try {
           const resp = await client.updateVCard({ vCard: { url: href, data: vcf, etag: local.carddav_etag || "" } });
           assertStored(resp);
           const etag = resp.headers?.get?.("etag") || null;
-          contactUpdate(local.id, { carddav_etag: etag || local.carddav_etag, raw_vcard: vcf } as Partial<Contact>);
+          contactUpdate(local.id, uploadPatch("contacts", local, { carddav_href: href, carddav_etag: etag || local.carddav_etag, raw_vcard: vcf }) as Partial<Contact>);
           if (!etag) needEtagRefresh.push({ id: local.id, href, name: local.fn });
           syncLog(`pushed update contact "${local.fn}" (${local.carddav_uid})${etag ? "" : ", no etag in response"}`);
           result.pushed++;
@@ -545,7 +612,7 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
         const fresh = await client.fetchVCards({ addressBook: { url } as any, objectUrls: needEtagRefresh.map((o) => o.href) });
         for (const o of needEtagRefresh) {
           const obj = fresh.find((f) => samePath(f.url, o.href));
-          if (obj?.etag) contactUpdate(o.id, { carddav_etag: obj.etag } as Partial<Contact>);
+          if (obj?.etag) contactUpdate(o.id, { carddav_etag: obj.etag, ...keepDirty("contacts", o.id) } as Partial<Contact>);
         }
       } catch (err: any) {
         syncLog(`contact etag refresh failed: ${err?.message || err}`);
@@ -558,17 +625,54 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
       .prepare(`SELECT * FROM contacts WHERE address_book_id = ? AND deleted = 1 AND carddav_uid IS NOT NULL`)
       .all(book.id) as unknown as Contact[];
     for (const c of deletedWithRemote) {
-      // Another row here still uses this server item: drop only this row.
-      if (sharesServerItem(db, "contacts", c.id, book.id, c.carddav_uid, c.carddav_href)) {
+      // Read again: Undo may have brought it back since the list above was read
+      // (review 2026-12-24, M3). Then nothing is deleted, here or on the server.
+      if (!(stillDeleted("contacts", c.id))) {
+        syncLog(`contact delete for "${c.fn}" not sent: it was brought back`);
+        continue;
+      }
+      // Left by a move to another book: wait until the moved card is stored,
+      // so a card the new book refused is never on no server (review
+      // 2026-12-24, S1). The tombstone stays and is tried every sync.
+      if (c.moved_to && !(movedContactStored(c.moved_to, c.address_book_id))) {
+        syncLog(`contact delete for "${c.fn}" waits: its moved copy is not stored yet`);
+        continue;
+      }
+      // When the server listed this UID here in this sync, its listed address is
+      // used, so a stored href in another form (the built-in server moved to
+      // another port) still deletes it (code review 2026-12-24, finding 1).
+      const target = deleteTargetHref(c.carddav_href, url, remoteByUid.get(c.carddav_uid!)?.url);
+      // Another row here still uses this server item (by its stored address or
+      // the one the delete would go to): drop only this row.
+      if (sharesServerItem(db, "contacts", c.id, book.id, c.carddav_uid, [c.carddav_href, target])) {
         syncLog(`contact delete for "${c.fn}" kept on the server: another copy here still uses it`);
         contactDelete(c.id, true);
         continue;
       }
       // A delete for an item outside this address book (left from before the book was
       // linked here) is never sent: drop only this row (Fable review 2026-12-16, finding 2).
-      if (!hrefInCollection(c.carddav_href, url)) {
+      if (!target) {
         syncLog(`contact delete for "${c.fn}" not sent: its server copy is not in this address book`);
         contactDelete(c.id, true);
+        continue;
+      }
+      // A move's delete whose old card was changed on another device since
+      // the move: both are kept, as for tasks and events (independent review
+      // 2026-12-24, round 4).
+      const movedRow = c.moved_to ? contactGet(c.moved_to) : undefined;
+      const isMove = !!movedRow && !movedRow.deleted && movedRow.address_book_id !== c.address_book_id;
+      const listed = remoteByUid.get(c.carddav_uid!);
+      // As for tasks: a moved card deleted since, and an old card this sync
+      // can't read (R5-3).
+      const unreadAfterMovedGone = !!c.moved_to && (!movedRow || !!movedRow.deleted) && !listed;
+      // Compared with the moved card now and with the card at the move, so a
+      // card only written again elsewhere is not taken for a change (R4-2).
+      const atMove = movedSnapshot<Contact>(c);
+      if (isMove && listed && !sameEtag(listed.etag, c.carddav_etag) && !sameContactContent(movedRow!, listed.parsed) && !(atMove && sameContactContent({ ...atMove, photo: "", carddav_uid: null } as Contact, listed.parsed))) {
+        contactUpdate(c.id, { ...parsedToFields(listed.parsed), raw_vcard: listed.data, deleted: 0, carddav_href: listed.url, carddav_etag: listed.etag } as Partial<Contact>);
+        clearMovedTo("contacts", c.id);
+        syncLog(`contact "${listed.parsed.fn}" (${c.carddav_uid}) was changed on another device after its move: its old card is kept in "${book.name}"`);
+        result.errors.push(`"${listed.parsed.fn}" was changed on another device after it was moved to another address book, so both copies are kept: this one in "${book.name}" and the moved one in its new address book.`);
         continue;
       }
       // Same guard as tasks/events: only hard-delete locally once the server
@@ -576,20 +680,33 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
       // tombstone anyway and the next pull brought the contact back.
       let gone = false;
       try {
-        let res: any = await client.deleteVCard({ vCard: { url: c.carddav_href || "", etag: c.carddav_etag || "" } });
+        let res: any = await client.deleteVCard({ vCard: { url: target, etag: (isMove && listed ? listed.etag : c.carddav_etag) || "" } });
         // 412: the server copy changed since our last pull (e.g. edited on a phone).
         // The pull skips deleted rows, so this stale etag would fail every sync
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
-        if (res?.status === 412) {
+        // Not for a move's delete, which the next sync checks again (round 4).
+        if (res?.status === 412 && !isMove && !unreadAfterMovedGone) {
           syncLog(`contact delete got 412 for "${c.fn}", retrying without etag`);
-          res = await client.deleteVCard({ vCard: { url: c.carddav_href || "", etag: "" } });
+          res = await client.deleteVCard({ vCard: { url: target, etag: "" } });
         }
         gone = res?.ok === true || res?.status === 404 || res?.status === 410;
+        if (!gone && unreadAfterMovedGone && res?.status === 412) {
+          // Left on the server, the delete cleared (R5-3, as for tasks).
+          syncLog(`contact delete for "${c.fn}" dropped: its moved card was deleted, and its old card was changed into one this sync can't read; that card is left on the server`);
+          contactDelete(c.id, true);
+          result.errors.push(leftUnreadCopyMessage(c.fn, book.name));
+          continue;
+        }
         if (!gone) syncLog(`contact delete kept pending for "${c.fn}": HTTP ${res?.status ?? "?"}`);
+        // A move's delete refused for an old card this sync didn't list (one
+        // the parser can't read): it waits, but is said (review of round 4).
+        if (!gone && isMove && !listed && res?.status === 412) result.errors.push(unreadMoveMessage(c.fn, "address book", book.name));
       } catch (err: any) {
         syncLog(`contact delete FAILED for "${c.fn}": ${err?.message || err}`);
       }
-      if (gone) contactDelete(c.id, true);
+      // Brought back while its DELETE was on its way: keep it, and send it again.
+      if (gone && (broughtBackDuringDelete("contacts", c.id))) syncLog(`contact "${c.fn}" was brought back during its delete: it is sent again next sync`);
+      else if (gone) contactDelete(c.id, true);
     }
 
     contactsPruneMissing(book.id, remoteUids);
@@ -722,22 +839,6 @@ export function importVCards(text: string, opts: { label: string; bookId: string
   return summary;
 }
 
-/** Whether another live row points at the same server item as row `id`: the
- *  same UID in this address book or list, or the same href anywhere. Then the server item must
- *  NOT be deleted: the other row still uses it, and losing it there too is how
- *  Merge all deleted 289 contacts on 2026-12-16 (an older sync bug had left two
- *  local rows for each card; deleting "the copy" deleted the only server card,
- *  and the next sync pruned the row that was kept). */
-function sharesServerItem(db: any, table: "contacts" | "tasks" | "events", id: string, parentId: string, uid: string | null | undefined, href: string | null | undefined): boolean {
-  const p = table === "contacts" ? "carddav" : "caldav";
-  const parentCol = table === "contacts" ? "address_book_id" : "list_id";
-  const row = db
-    // The same UID in this book or list, or the same server address anywhere
-    // (one server collection connected as two books or lists).
-    .prepare(`SELECT 1 AS x FROM ${table} WHERE deleted = 0 AND id <> ? AND ((${parentCol} = ? AND ${p}_uid IS NOT NULL AND ${p}_uid = ?) OR (${p}_href IS NOT NULL AND ${p}_href = ?)) LIMIT 1`)
-    .get(id, parentId, uid ?? "", href ?? "");
-  return !!row;
-}
 
 /** Throws when the server refused an upload. tsdav's create and update calls
  *  return the HTTP response and do not throw on an error status, so a refused

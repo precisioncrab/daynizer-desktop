@@ -41,12 +41,12 @@ group, prefix the `docker` commands and `sh add-user.sh` (which runs Docker itse
 1. **Make the certificate**, with the box's LAN IP (add a host name after it if you use one):
 
    ```
-   sh make-cert.sh 192.168.1.20
+   sudo sh make-cert.sh 192.168.1.20
    ```
 
-   Run it with `sudo` (or as root) so the key can belong to Radicale's own user and stay private;
-   without root it is made readable by everyone on the box. It prints the certificate's SHA-256
-   fingerprint. Write it down: clients show it when they ask you
+   Run it with `sudo` (or as root): the key then belongs to Radicale's own user and no other account
+   on the box can read it. Without root it stops and writes nothing. It prints the certificate's
+   SHA-256 fingerprint. Write it down: clients show it when they ask you
    to trust the certificate, and it should match.
 
 2. **Create a user** (asks for the password twice, at least 12 characters):
@@ -126,8 +126,17 @@ tasks and contacts, plus their git history). Back up this whole folder.
 - **`docker compose logs radicale`** shows Radicale's own messages. A wrong password shows as a failed
   login; a missing certificate or unreadable key shows at startup.
 - **Container keeps restarting:** most often `config/cert.pem` or `config/key.pem` is missing (run step
-  1) or the key isn't readable by Radicale (uid 2999 in the container). Run `make-cert.sh` as root, or
-  `chmod 644 config/key.pem`.
+  1) or the key isn't readable by Radicale (uid 2999 in the container):
+  `sudo chown 2999:2999 config/key.pem` and `sudo chmod 600 config/key.pem`.
+- **Rootless Docker or Podman:** uid 2999 inside the container is another number on the box, so the
+  key from step 1 (owned by the box's uid 2999) can't be read. Take it back, then hand it over from
+  inside the container's user namespace: `sudo chown "$(id -u)" config/key.pem`, then
+  `podman unshare chown 2999:2999 config/key.pem` (Podman), or with rootless Docker
+  `docker run --rm -v "$PWD/config:/cfg" --entrypoint chown <the image in docker-compose.yml> 2999:2999 /cfg/key.pem`.
+- **Set up before 2026-12-24?** An older `make-cert.sh` run without root left the private key readable
+  by every account on the box, and `add-user.sh` did the same with `config/users`. Fix both once:
+  `sudo chown 2999:2999 config/key.pem`, `sudo chmod 600 config/key.pem`, `sudo chgrp 2999 config/users`,
+  `sudo chmod 640 config/users`.
 - **Every login fails:** check `config/users` exists and has a `name:$2b$...` line for that user.
 - **New IP address:** delete `config/cert.pem` and `config/key.pem`, run step 1 with the new IP,
   `docker compose restart`, and trust the new certificate on each device.

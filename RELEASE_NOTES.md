@@ -12,6 +12,141 @@
   read it. Settings > Sync Server, the standalone server's pairing page and the README now say to scan
   it with Binary Eye (a free QR scanner, on F-Droid and Google Play), which hands the link to DAVx5
   with the address, username and password filled in.
+- **Fixed: a deleted task, event or contact could come back.** When the address Daynizer had stored
+  for an item differed in form from its calendar's or address book's address (most often after the
+  built-in sync server started on another port because the usual one was busy), the delete was
+  dropped here and never sent, and the next sync brought the item back from the server. Now the
+  delete goes to the address the server itself lists for the item in that sync, in the desktop app
+  and the Thunderbird add-on. The same goes for edits, which were sent to the old address and failed
+  on every sync. A delete for an item that is not in that calendar or address book is still never
+  sent, and neither is one for an item that another list or address book here still uses (one
+  server calendar connected twice), even when the two store its address in different forms.
+- **Fixed (Thunderbird add-on): an edit made during a sync could be lost when Thunderbird closed.**
+  To make syncing faster, 0.9.5 saves the add-on's data to disk at most every 10 seconds while a sync
+  runs, and that also held back the tasks, events and contacts you added or changed meanwhile. Closing
+  Thunderbird during a long sync (a big address book can take minutes) could lose them. Now every
+  change you make is saved at once, sync or not, and a save that fails (a full disk) shows an error
+  instead of looking saved; only the sync's own writes are still saved in batches.
+- **Fixed: Merge multiple could call two contacts identical when only their labels differed.** Cards
+  from Apple devices tie a label (Work, Home) to its phone number or address. Two cards with the same
+  numbers but the labels the other way round started checked as identical, and merging deleted one of
+  them, so which number was Work was lost for that card (Undo brought it back). Now such cards are
+  listed as only looking alike, unchecked. The same fix is in Contacts Cleanup.
+- **Thunderbird add-on: the testing aids that change the trial are only in test builds.**
+  `daynizerDebug.setTrialStart()` and `pretendFree()`, and the messages behind them, are no longer in
+  the build on Thunderbird Add-ons, so the 30-day trial can't be restarted from the console. Test
+  builds (`npm run package:addon:test`) keep them.
+- **Fixed: an edit made while a sync was sending that item could be lost.** If you changed a task,
+  event or contact while a sync was uploading it, the sync recorded the upload as done and the newer
+  change was never sent (the server and your other devices kept the older text). The same could
+  happen when a sync brought in a change from another device while you were editing the item here.
+  Now the change made meanwhile waits for the next sync and is sent then; when both sides changed,
+  the usual rule applies (the server's version, and yours kept as a "conflicted copy"). An item
+  moved to another list or address book while a sync was bringing changes in is left alone by that
+  sync, and one moved while it was being sent ends up in its new list only. Desktop app and
+  Thunderbird add-on.
+- **Fixed: Merge into could lose an item the target's server refused.** Merging one list into another
+  deleted the items from the first list's calendar before the second had them; an item the second
+  server refused (too large, read-only calendar) was then gone from the server. Now an item's old
+  server copy is deleted only once its new copy is stored (on the server, or here for a local list),
+  and the merged list, with its calendar, is kept until then. The same holds for a task moved to
+  another list, and for a contact moved to another address book; an item moved away and back before
+  a sync simply keeps its server copy. Desktop app and Thunderbird add-on.
+- **Fixed: an edit made on a phone to an item waiting to move could be lost.** While an item's new
+  copy waits to be stored (its new list's server refused it, which can last days), the old copy stays
+  in the old list, and phones and other devices still show and edit it. Once the new copy was
+  stored, the old one was deleted with every change made to it meanwhile. Now, when the old copy was
+  changed elsewhere after the move, both copies are kept, one in each list or address book, and the
+  sync says so. A copy that was only written again with the same content (phones do that after a
+  re-sync) is deleted as before, also when you edited the moved copy here since; Daynizer compares it
+  with what the item held at the move. A spare copy can still be kept, never lost, for a move made
+  before this update that is still waiting, and for a move made before an edit here had reached the
+  server. An item you delete here is still deleted even if it was edited elsewhere. A reminder added
+  or changed on the phone counts as a change too (one removed there doesn't, since some servers drop
+  reminders on their own). Desktop app and Thunderbird add-on.
+- **Fixed: an item moved back next to the copy kept in its old list could never be stored.** After
+  both copies of a task or contact were kept (its old copy was changed on another device while the
+  move waited), moving the moved copy back into its old list or address book failed on every sync
+  ("Create failed", HTTP 412 or 409), and its copy in the other list was never deleted. Now it is
+  stored there under a server name of its own, next to the kept copy, and the copy in the other list
+  is deleted as planned. Desktop app and Thunderbird add-on.
+- **A move that the new list's server refuses is said in plain words.** When a task, event or contact
+  moved to another list or address book can't be stored there (too large for that server, a
+  read-only calendar, a full server), the sync now names it, says why when the server's answer tells,
+  and says that its old copy stays in the list it came from until then, instead of a bare "Create
+  failed ... HTTP 413". A refused event used to show nothing at all. Desktop app and Thunderbird
+  add-on.
+- **A moved item's old copy that can't be deleted is said.** When the old copy of a moved task, event
+  or contact was changed on another device into something Daynizer can't read, the server refused
+  its delete without a word (for a task, at every sync, for good). Now the sync says which item and
+  in which list the old copy is; it stays on the server, so nothing is lost. If you then delete the
+  moved copy, that old copy is left on the server (Daynizer can't show it, so it never deletes it
+  unseen), and the sync says so once. Desktop app and Thunderbird add-on.
+- **Merge into and Copy to... read "both copies are kept" right.** Merge into now shows that message
+  when one of its own syncs keeps both copies of an item (before, it was only in the sync log). When
+  the merged list has to stay, it now says to check what is left in it before deleting it, instead of
+  "Sync again later, then delete it", which would also have deleted a copy kept there. Copy to... no
+  longer calls that message a change it couldn't send. Desktop app and Thunderbird add-on.
+- **Fixed: changing an event's calendar left a second copy in the old one.** Picking another calendar
+  for an event in the event panel kept its server copy in the old calendar, whose next sync brought
+  it back. Now the event moves like a task does. Desktop app and Thunderbird add-on.
+- **Fixed: moving a meeting to another calendar could cancel it for the others.** Moving an event that
+  has an organizer or attendees (an invitation you got, or one you sent) to another calendar, in the
+  event panel or by Merge into, deleted its old copy, and servers that send invitations (Nextcloud,
+  iCloud, Google, Fastmail) then sent the attendees a cancellation, or declined the invitation for
+  you. The moved copy has no attendees, since Daynizer doesn't keep them. Now the old copy of such an
+  event stays in its old calendar, and the sync says so; you have two copies, and nobody is told
+  anything. Desktop app and Thunderbird add-on.
+- **Fixed: an item moved away and back could, rarely, come back twice.** When an item had moved out
+  of a list twice before that list synced (once while a sync was sending it), moving it back kept one
+  of its two old server copies and forgot the other, which the next sync brought back as a second
+  item. Now the other copy is deleted as planned. Desktop app and Thunderbird add-on.
+- **Delete and Merge into say what they delete on the server.** Deleting a synced list deletes its
+  whole calendar on the server, events and items Daynizer can't read included. The confirmation now
+  says so, and it also says when items moved out of that list (or contacts moved out of an address
+  book being deleted) haven't reached their new place on the server yet, since their only server
+  copy would go with it.
+- **Fixed: Merge into could delete items Daynizer doesn't show along with the merged list.** Once the
+  merged list was empty here, its calendar on the server was deleted with everything still in it:
+  notes and journals from another app (jtx Board keeps them in calendars), events Daynizer can't
+  read, and the old copy of a moved event that a phone had rewritten in such a form, whose waiting
+  delete the sync had dropped without trying it. Now Merge into asks the server what the calendar
+  still holds first, and keeps the list and its calendar, saying how many items are left, when
+  anything is; a waiting delete is no longer dropped before it was tried. Desktop app and
+  Thunderbird add-on.
+- **Fixed (Thunderbird add-on): a new task could be made twice after a pause.** When Thunderbird had
+  put Daynizer's background to sleep, the tab sent a change again if the first try went unanswered,
+  even when the background had already made it. Now only reads and Sync are sent again; a change is
+  sent once, after the background is awake. If the background stops answering in the middle of a
+  change, the tab now says the change may not have been saved.
+- **Fixed (Thunderbird add-on): connecting one calendar twice at once made two lists.** Two connects
+  of the same calendar or address book at the same moment (a double click, or Copy to... while
+  Settings connects) both found nothing linked yet and both made a list, so every task showed twice.
+  Now they take turns and the second reuses the first's list.
+- **Fixed: Undo of a contact the clean-up tools deleted.** Undo made a new contact from the old card,
+  so the next sync deleted the contact on the server and the server refused the new one; one sync
+  later it came back under another name, on every device. Now Undo brings the deleted contact itself
+  back, before or after a sync, as long as the delete hasn't reached the server yet; an Undo clicked
+  while a sync is sending deletes keeps what it brought back, here and on the server (the same for
+  Undo of a deleted task or event). Desktop app and Thunderbird add-on.
+- **Fixed: a contact brought back by Undo right after a move could stay on the server.** When Undo
+  brought back a contact whose card was waiting to leave its old address book (the contact had just
+  been moved to another one), the contact still counted as that move's leftover. Deleting it later
+  then waited for the moved copy, for good if the other address book never stored it. Now it is a
+  contact of its own, and its delete goes out at the next sync. Desktop app and Thunderbird add-on.
+- **Fixed: Repair duplicates could drop an edit not yet sent.** Of two copies of one contact in an
+  address book it kept the one edited most often, even when the other held a change still waiting
+  for the sync. Now a copy with a waiting change is kept first. Desktop app and Thunderbird add-on.
+- **Fixed (Thunderbird add-on): a new subtask could lose its parent on other devices.** When a new
+  subtask and its new parent went to the server in the same sync and the subtask went first, the
+  parent got another name on the server than the one the subtask pointed to, so on the phone and
+  the desktop app the subtask stood alone. New tasks now get the same kind of server name as in the
+  desktop app; tasks already on the server keep theirs.
+- **Standalone server kit: the private key and the password file are private.** `make-cert.sh` run
+  without root made the server's private key readable by every account on the box, and `add-user.sh`
+  did the same with `config/users`. Now `make-cert.sh` asks to be run with `sudo` and writes nothing
+  otherwise, and `config/users` is readable only by its owner and Radicale. A box set up before:
+  the README's "Set up before 2026-12-24?" line has the four commands that fix it.
 
 Daynizer v0.9.5
 

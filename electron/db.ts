@@ -51,6 +51,10 @@ export interface Task {
   sequence: number;
   created_at: string;
   updated_at: string;
+  /** On a tombstone left by a move: the moved copy's row id (finding 3). */
+  moved_to?: string | null;
+  /** On such a tombstone: the content at the move (see movedContent). */
+  moved_content?: string | null;
 }
 
 export interface CalendarEvent {
@@ -79,6 +83,10 @@ export interface CalendarEvent {
   sequence: number;
   created_at: string;
   updated_at: string;
+  /** On a tombstone left by a move: the moved copy's row id (finding 3). */
+  moved_to?: string | null;
+  /** On such a tombstone: the content at the move (see movedContent). */
+  moved_content?: string | null;
 }
 
 export interface Reminder {
@@ -153,6 +161,11 @@ export interface Contact {
   sequence: number;
   created_at: string;
   updated_at: string;
+  /** On a tombstone left by a move to another book: the moved contact's id
+   *  (review 2026-12-24, S1; see movedContactStored). */
+  moved_to?: string | null;
+  /** On such a tombstone: the content at the move (see movedContent). */
+  moved_content?: string | null;
   /** Not a stored column -- decorated onto the row for the UI (see
    *  contactsAllForUi): comma-separated labels this contact inherits from
    *  CardDAV group cards, merged with its own CATEGORIES at display time. */
@@ -364,6 +377,17 @@ function migrate(db: DatabaseSync) {
   try { db.exec(`ALTER TABLE tasks ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE caldav_accounts ADD COLUMN carddav_url TEXT`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE lists ADD COLUMN server_gone_at TEXT`); } catch { /* already present */ }
+  // A delete left by a move (Merge into, a task moved to another list) waits until
+  // the moved copy, this row id, is stored (Fable review 2026-12-16, finding 3).
+  try { db.exec(`ALTER TABLE tasks ADD COLUMN moved_to TEXT`); } catch { /* already present */ }
+  try { db.exec(`ALTER TABLE events ADD COLUMN moved_to TEXT`); } catch { /* already present */ }
+  try { db.exec(`ALTER TABLE contacts ADD COLUMN moved_to TEXT`); } catch { /* already present */ }
+  // And what the item held at the move, so a copy only written again since is
+  // told from one changed on another device (review of round 4, R4-2). A
+  // tombstone from before has none and is compared as before.
+  try { db.exec(`ALTER TABLE tasks ADD COLUMN moved_content TEXT`); } catch { /* already present */ }
+  try { db.exec(`ALTER TABLE events ADD COLUMN moved_content TEXT`); } catch { /* already present */ }
+  try { db.exec(`ALTER TABLE contacts ADD COLUMN moved_content TEXT`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN exdates TEXT NOT NULL DEFAULT '[]'`); } catch { /* already present */ }
   try { db.exec(`ALTER TABLE events ADD COLUMN overrides TEXT NOT NULL DEFAULT '[]'`); } catch { /* already present */ }
@@ -559,29 +583,31 @@ export function listMergeInto(sourceId: string, targetId: string): { tasks: numb
   if (!db.prepare(`SELECT 1 FROM lists WHERE id = ?`).get(targetId)) throw new Error("Target list not found");
   const now = nowIso();
   const tasks = db
-    .prepare(`SELECT id, title, caldav_uid, caldav_href, caldav_etag FROM tasks WHERE list_id = ? AND deleted = 0`)
-    .all(sourceId) as Array<{ id: string; title: string; caldav_uid: string | null; caldav_href: string | null; caldav_etag: string | null }>;
+    .prepare(`SELECT * FROM tasks WHERE list_id = ? AND deleted = 0`)
+    .all(sourceId) as unknown as Task[];
   for (const t of tasks) {
-    if (t.caldav_uid) tombstoneMovedObject(sourceId, t.title, t.caldav_uid, t.caldav_href, t.caldav_etag);
+    if (t.caldav_uid) tombstoneMovedObject(sourceId, t.title, t.caldav_uid, t.caldav_href, t.caldav_etag, t.id, movedContent("tasks", t));
     db.prepare(
       `UPDATE tasks SET list_id = ?, caldav_uid = NULL, caldav_href = NULL, caldav_etag = NULL,
        dirty = 1, sequence = sequence + 1, updated_at = ? WHERE id = ?`
     ).run(targetId, now, t.id);
+    restoreWaitingMove("tasks", t.id, targetId);
   }
   const events = db
-    .prepare(`SELECT id, title, start_date, caldav_uid, caldav_href, caldav_etag FROM events WHERE list_id = ? AND deleted = 0`)
-    .all(sourceId) as Array<{ id: string; title: string; start_date: string; caldav_uid: string | null; caldav_href: string | null; caldav_etag: string | null }>;
+    .prepare(`SELECT * FROM events WHERE list_id = ? AND deleted = 0`)
+    .all(sourceId) as unknown as CalendarEvent[];
   for (const e of events) {
     if (e.caldav_uid) {
       db.prepare(
-        `INSERT INTO events (id, list_id, title, start_date, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`
-      ).run(nanoid(), sourceId, e.title, e.start_date, e.caldav_uid, e.caldav_href, e.caldav_etag, now, now);
+        `INSERT INTO events (id, list_id, title, start_date, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at, moved_to, moved_content)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)`
+      ).run(nanoid(), sourceId, e.title, e.start_date, e.caldav_uid, e.caldav_href, e.caldav_etag, now, now, e.id, movedContent("events", e));
     }
     db.prepare(
       `UPDATE events SET list_id = ?, caldav_uid = NULL, caldav_href = NULL, caldav_etag = NULL,
        dirty = 1, sequence = sequence + 1, updated_at = ? WHERE id = ?`
     ).run(targetId, now, e.id);
+    restoreWaitingMove("events", e.id, targetId);
   }
   return { tasks: tasks.length, events: events.length };
 }
@@ -594,6 +620,29 @@ export function listRowCount(id: string): number {
   const t = db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE list_id = ? AND (deleted = 0 OR caldav_uid IS NOT NULL)`).get(id) as { n: number };
   const e = db.prepare(`SELECT COUNT(*) AS n FROM events WHERE list_id = ? AND (deleted = 0 OR caldav_uid IS NOT NULL)`).get(id) as { n: number };
   return Number(t.n) + Number(e.n);
+}
+
+/** Items moved out of this list whose new copy isn't stored yet: their only
+ *  server copy is still in this list's calendar, so Delete list says so
+ *  (independent review 2026-12-24, S4). */
+export function listWaitingMoves(id: string): number {
+  let n = 0;
+  for (const table of ["tasks", "events"] as const) {
+    const rows = getDb()
+      .prepare(`SELECT moved_to FROM ${table} WHERE list_id = ? AND deleted = 1 AND caldav_uid IS NOT NULL AND moved_to IS NOT NULL`)
+      .all(id) as { moved_to: string }[];
+    for (const r of rows) if (!movedCopyStored(table, r.moved_to, id)) n++;
+  }
+  return n;
+}
+
+/** listWaitingMoves for an address book: contacts moved out of it whose new
+ *  card isn't stored yet (independent review 2026-12-24, S1 and S4). */
+export function bookWaitingMoves(id: string): number {
+  const rows = getDb()
+    .prepare(`SELECT moved_to FROM contacts WHERE address_book_id = ? AND deleted = 1 AND carddav_uid IS NOT NULL AND moved_to IS NOT NULL`)
+    .all(id) as { moved_to: string }[];
+  return rows.filter((r) => !movedContactStored(r.moved_to, id)).length;
 }
 
 /** True when a list holds any task or event that isn't deleted. */
@@ -621,6 +670,238 @@ export function hrefInCollection(href: string | null | undefined, collectionUrl:
     return !!collPath && href.startsWith(collPath + "/");
   }
   return davUrlKey(href).startsWith(coll + "/");
+}
+
+/** Where a pending delete for a server item goes, or null when it must not be
+ *  sent. `listedUrl` is the address this sync's own listing of the collection
+ *  gave for the item's UID: when there is one, the item is proven to be in this
+ *  collection and that address is used, so a stored href that differs only in
+ *  form still deletes the item (the built-in server moved to another port, or
+ *  the server encodes the path differently). Without a listing the stored href
+ *  is used only when it is inside the collection (Fable review 2026-12-16,
+ *  finding 2; code review 2026-12-24, finding 1). */
+export function deleteTargetHref(href: string | null | undefined, collectionUrl: string | null | undefined, listedUrl: string | null | undefined): string | null {
+  if (listedUrl) return listedUrl;
+  return hrefInCollection(href, collectionUrl) ? (href as string) : null;
+}
+
+/** Whether another live row still uses the server item a pending delete would
+ *  remove. Then the delete must NOT be sent: losing the item there too is how
+ *  Merge all deleted 289 contacts on 2026-12-16 (an older sync bug had left two
+ *  local rows for each card; deleting "the copy" deleted the only server card,
+ *  and the next sync pruned the row that was kept). Another row uses it when it
+ *  has the same UID in this book or list; or the same address, compared by
+ *  davUrlKey, as the stored href or the address the delete would go to
+ *  (`hrefs`); or the same UID in another book or list linked to the same server
+ *  collection (one collection connected twice). Addresses can differ in form
+ *  between such rows, for example after the built-in server moved port, so an
+ *  exact text compare missed them (fix review 2026-12-24, A). A copy made by
+ *  Copy to... (same UID, another collection) does not count. */
+export function sharesServerItem(db: any, table: "contacts" | "tasks" | "events", id: string, parentId: string, uid: string | null | undefined, hrefs: (string | null | undefined)[]): boolean {
+  const p = table === "contacts" ? "carddav" : "caldav";
+  const parentCol = table === "contacts" ? "address_book_id" : "list_id";
+  const parentTable = table === "contacts" ? "address_books" : "lists";
+  const collCol = table === "contacts" ? "carddav_addressbook_url" : "caldav_calendar_url";
+  const addresses = hrefs.filter((h): h is string => !!h);
+  const keys = new Set(addresses.map((h) => davUrlKey(h)));
+  for (const h of addresses) {
+    if (db.prepare(`SELECT 1 AS x FROM ${table} WHERE deleted = 0 AND id <> ? AND ${p}_href = ? LIMIT 1`).get(id, h)) return true;
+  }
+  if (!uid) return false;
+  const here = db.prepare(`SELECT ${collCol} AS u FROM ${parentTable} WHERE id = ?`).get(parentId) as { u: string | null } | undefined;
+  const hereKey = davUrlKey(here?.u);
+  const rows = db
+    .prepare(`SELECT r.${parentCol} AS parent, r.${p}_href AS href, c.${collCol} AS coll FROM ${table} r LEFT JOIN ${parentTable} c ON c.id = r.${parentCol} WHERE r.deleted = 0 AND r.id <> ? AND r.${p}_uid = ?`)
+    .all(id, uid) as { parent: string; href: string | null; coll: string | null }[];
+  return rows.some(
+    (r) => r.parent === parentId || (!!r.href && keys.has(davUrlKey(r.href))) || (!!hereKey && !!r.coll && davUrlKey(r.coll) === hereKey)
+  );
+}
+
+/** The patch for a sync write that records an upload of `seen` (the row as it
+ *  was read before the upload). When the row changed after that (the user
+ *  edited it while it was on its way), the edit was not in what was sent: the
+ *  row stays waiting (dirty), so the next sync sends it, and a stored vCard is
+ *  left as the user's. Before, recording the upload marked the row clean and
+ *  the edit was never sent (Fable review 2026-12-16, finding 6). */
+export function uploadPatch<P extends object>(table: "tasks" | "events" | "contacts", seen: { id: string; updated_at: string }, patch: P): P {
+  const parentCol = table === "contacts" ? "address_book_id" : "list_id";
+  const now = getDb().prepare(`SELECT updated_at, ${parentCol} AS parent FROM ${table} WHERE id = ?`).get(seen.id) as { updated_at: string; parent: string } | undefined;
+  if (!now || now.updated_at === seen.updated_at) return patch;
+  const oldParent = (seen as any)[parentCol] as string | undefined;
+  if (oldParent && now.parent !== oldParent) {
+    // Moved to another list or book while it was on its way: what was just
+    // stored belongs to the old collection. The row gets none of it and stays
+    // waiting for its new one; the old copy gets a delete that waits for the
+    // moved row (independent review 2026-12-24, S2).
+    leaveUploadedCopy(table, seen as any, oldParent, patch as any);
+    return { dirty: 1 } as P;
+  }
+  const { raw_vcard: _userVCard, ...rest } = patch as any;
+  return { ...rest, dirty: 1 } as P;
+}
+
+/** The waiting delete uploadPatch leaves in the old collection for a copy just
+ *  stored there by a row that moved meanwhile: the tombstone the move made, if
+ *  it made one, gets the new address and etag; else a new one. */
+function leaveUploadedCopy(table: "tasks" | "events" | "contacts", seen: any, oldParent: string, patch: any): void {
+  const db = getDb();
+  const card = table === "contacts";
+  const uid = (card ? patch.carddav_uid ?? seen.carddav_uid : patch.caldav_uid ?? seen.caldav_uid) as string | null;
+  const href = (card ? patch.carddav_href ?? seen.carddav_href : patch.caldav_href ?? seen.caldav_href) as string | null;
+  const etag = (card ? patch.carddav_etag : patch.caldav_etag) ?? null;
+  if (!uid || !href) return;
+  const p = card ? "carddav" : "caldav";
+  const parentCol = card ? "address_book_id" : "list_id";
+  const waiting = db.prepare(`SELECT id FROM ${table} WHERE moved_to = ? AND ${parentCol} = ? AND deleted = 1 AND ${p}_uid = ?`).get(seen.id, oldParent, uid) as { id: string } | undefined;
+  // What was just stored there is `seen`'s content, not the row's at the move
+  // (R4-2): a server that sends no etag leaves the old one here, and the
+  // content tells the stored copy from one changed on another device.
+  const content = movedContent(table, seen);
+  if (waiting) {
+    db.prepare(`UPDATE ${table} SET ${p}_href = ?, ${p}_etag = ?, moved_content = ? WHERE id = ?`).run(href, etag, content, waiting.id);
+    return;
+  }
+  const now = nowIso();
+  if (table === "tasks") tombstoneMovedObject(oldParent, seen.title, uid, href, etag, seen.id, content);
+  else if (table === "events") {
+    db.prepare(
+      `INSERT INTO events (id, list_id, title, start_date, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at, moved_to, moved_content)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)`
+    ).run(nanoid(), oldParent, seen.title, seen.start_date, uid, href, etag, now, now, seen.id, content);
+  } else {
+    db.prepare(
+      `INSERT INTO contacts (id, address_book_id, fn, carddav_uid, carddav_href, carddav_etag, deleted, dirty, created_at, updated_at, moved_to, moved_content)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)`
+    ).run(nanoid(), oldParent, seen.fn, uid, href, etag, now, now, seen.id, content);
+  }
+}
+
+/** The fields the keep-both check compares (sameContent, sameEventContent,
+ *  sameContactContent), per table. */
+const MOVED_FIELDS = {
+  tasks: ["title", "notes", "due_date", "start_date", "priority", "completed", "recurrence", "tags"],
+  events: ["title", "notes", "location", "start_date", "end_date", "all_day", "recurrence", "tags", "exdates", "overrides"],
+  contacts: ["fn", "prefix", "first_name", "middle_name", "last_name", "suffix", "nickname", "org", "title", "bday", "anniversary", "notes", "categories", "phones", "emails", "addresses", "urls", "impps", "related"]
+} as const;
+
+/** What a moved item held at the move, kept on the delete it leaves in its old
+ *  list or book. When the server's old copy has a new etag by then, the sync
+ *  compares it with this as well as with the moved copy as it is now: a copy
+ *  only written again on another device (same content, new etag) is then
+ *  deleted even when the moved copy was edited here since. Before, only the
+ *  moved copy as it is now was compared, so that case kept a spare copy and
+ *  said it was "changed on another device" (review of round 4, R4-2). */
+export function movedContent(table: "tasks" | "events" | "contacts", row: any): string {
+  const out: Record<string, unknown> = {};
+  for (const f of MOVED_FIELDS[table]) out[f] = row?.[f] ?? null;
+  // A task's or event's reminder offsets too (they follow the row's id), so a
+  // reminder added or changed on a phone counts as a change there (review of
+  // round 5, m6).
+  if (table !== "contacts" && row?.id) out.reminders = reminderOffsetsOf(getDb(), table === "tasks" ? "task" : "event", row.id);
+  return JSON.stringify(out);
+}
+
+/** A task's or event's reminder offsets, smallest first. */
+function reminderOffsetsOf(db: DatabaseSync, ownerType: "task" | "event", ownerId: string): number[] {
+  return (db.prepare(`SELECT offset_minutes FROM reminders WHERE owner_type = ? AND owner_id = ? ORDER BY offset_minutes ASC`).all(ownerType, ownerId) as { offset_minutes: number }[]).map((r) => Number(r.offset_minutes));
+}
+
+/** movedContent read back off a tombstone, shaped like a row of its table for
+ *  the content compares; null when it has none (a tombstone made before this
+ *  column, or unreadable): then only the moved copy as it is now is compared,
+ *  as before. */
+export function movedSnapshot<T>(tombstone: { moved_content?: string | null }): T | null {
+  if (!tombstone.moved_content) return null;
+  try {
+    const v = JSON.parse(tombstone.moved_content);
+    return v && typeof v === "object" ? (v as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+const IDENTITY = {
+  tasks: { href: "caldav_href", etag: "caldav_etag" },
+  events: { href: "caldav_href", etag: "caldav_etag" },
+  contacts: { href: "carddav_href", etag: "carddav_etag" }
+} as const;
+
+/** The delete phase reads its deleted rows once, then works through them with
+ *  a server request each. True while this row is still deleted here; false
+ *  when Undo brought it back since (or it is gone), so its DELETE, or the
+ *  hard delete, is not done (independent review 2026-12-24, M3). */
+export function stillDeleted(table: "tasks" | "events" | "contacts", id: string): boolean {
+  const r = getDb().prepare(`SELECT deleted FROM ${table} WHERE id = ?`).get(id) as { deleted: number } | undefined;
+  return !!r && r.deleted === 1;
+}
+
+/** Two etags name the same version: equal once a weak marker (W/) and quotes
+ *  are set aside, since a server may write one etag in two forms (in a PUT's
+ *  answer and in its listing). An empty one is never the same as another. */
+export function sameEtag(a: string | null | undefined, b: string | null | undefined): boolean {
+  const norm = (e: string | null | undefined) => (e ?? "").trim().replace(/^W\//i, "").replace(/"/g, "");
+  return !!norm(a) && norm(a) === norm(b);
+}
+
+/** The name of the list or address book a moved row came from, while the
+ *  delete it left there waits for this row to be stored (moved_to); null when
+ *  no such delete waits, so a refused upload is not a move's. */
+export function waitingMoveFrom(table: "tasks" | "events" | "contacts", rowId: string): string | null {
+  const parentCol = table === "contacts" ? "address_book_id" : "list_id";
+  const parentTable = table === "contacts" ? "address_books" : "lists";
+  const uidCol = table === "contacts" ? "carddav_uid" : "caldav_uid";
+  const r = getDb()
+    .prepare(`SELECT p.name AS name FROM ${table} t JOIN ${parentTable} p ON p.id = t.${parentCol} WHERE t.moved_to = ? AND t.deleted = 1 AND t.${uidCol} IS NOT NULL ORDER BY t.created_at DESC LIMIT 1`)
+    .get(rowId) as { name: string } | undefined;
+  return r ? r.name : null;
+}
+
+/** A delete left by a move whose old copy was changed on another device since
+ *  the move: the sync made the row a live item again (its content was written
+ *  first); it is no longer the leftover of that move (independent review
+ *  2026-12-24, round 4). */
+export function clearMovedTo(table: "tasks" | "events" | "contacts", id: string): void {
+  getDb().prepare(`UPDATE ${table} SET moved_to = NULL, moved_content = NULL WHERE id = ?`).run(id);
+}
+
+/** After a DELETE went through: a row Undo brought back while it was on its
+ *  way keeps its UID but loses its server address and etag and stays waiting,
+ *  so the next sync sends it again ("re-created missing"). True when that
+ *  happened; the caller then doesn't hard-delete it. */
+export function broughtBackDuringDelete(table: "tasks" | "events" | "contacts", id: string): boolean {
+  const db = getDb();
+  const r = db.prepare(`SELECT deleted FROM ${table} WHERE id = ?`).get(id) as { deleted: number } | undefined;
+  if (!r || r.deleted === 1) return false;
+  const c = IDENTITY[table];
+  db.prepare(`UPDATE ${table} SET ${c.href} = NULL, ${c.etag} = NULL, dirty = 1 WHERE id = ?`).run(id);
+  return true;
+}
+
+/** For an etag-only write after an upload: the row keeps its own dirty flag,
+ *  so an edit made since the upload is still sent (finding 6). */
+export function keepDirty(table: "tasks" | "events" | "contacts", id: string): { dirty?: 0 | 1 } {
+  const now = getDb().prepare(`SELECT dirty FROM ${table} WHERE id = ?`).get(id) as { dirty: 0 | 1 } | undefined;
+  return now ? { dirty: now.dirty } : {};
+}
+
+/** Whether a delete left by a move may go to the server: the moved copy
+ *  (`movedTo`, a row id) is stored, on the server when its list is linked
+ *  (it has a server UID) or here when its list is local. Also when the copy is
+ *  gone or deleted since: then nothing is waiting for it. Until then the old
+ *  server copy is kept, so Merge into or a move can never lose an item the
+ *  target refused (Fable review 2026-12-16, finding 3). */
+export function movedCopyStored(table: "tasks" | "events", movedTo: string, ownListId?: string): boolean {
+  const r = getDb()
+    .prepare(`SELECT r.deleted AS deleted, r.caldav_uid AS uid, r.list_id AS list, l.caldav_account_id AS account, l.caldav_calendar_url AS url FROM ${table} r LEFT JOIN lists l ON l.id = r.list_id WHERE r.id = ?`)
+    .get(movedTo) as { deleted: number; uid: string | null; list: string; account: string | null; url: string | null } | undefined;
+  if (!r || r.deleted) return true;
+  // Back in the tombstone's own list (a path that didn't take the waiting move
+  // back, see takeWaitingMove): waiting would never end, so the delete goes as
+  // before this wait existed and the row is created again after it.
+  if (ownListId && r.list === ownListId) return true;
+  if (!r.account || !r.url) return true;
+  return !!r.uid;
 }
 
 /** Before a list is linked to a calendar: tasks and events whose server copy
@@ -760,7 +1041,8 @@ export function dedupeDatabase(dryRun = false): DedupeSummary {
   }
 
   // --- Contacts: drop exact duplicates sharing (book, CardDAV UID). These are
-  //     the identical copies from the triplicate bug; keep the freshest. ---
+  //     the identical copies from the triplicate bug; keep one with an edit not
+  //     yet sent, else the most edited (Fable review 2026-12-16). ---
   const dupRows = db.prepare(
     `SELECT address_book_id, carddav_uid, COUNT(*) AS c
        FROM contacts
@@ -770,9 +1052,13 @@ export function dedupeDatabase(dryRun = false): DedupeSummary {
   ).all() as { address_book_id: string; carddav_uid: string; c: number }[];
   for (const d of dupRows) {
     const copies = db.prepare(
-      `SELECT id FROM contacts WHERE address_book_id = ? AND carddav_uid = ? AND deleted = 0
-         ORDER BY sequence DESC, updated_at DESC`
-    ).all(d.address_book_id, d.carddav_uid) as { id: string }[];
+      `SELECT id, fn, dirty FROM contacts WHERE address_book_id = ? AND carddav_uid = ? AND deleted = 0
+         ORDER BY dirty DESC, sequence DESC, updated_at DESC`
+    ).all(d.address_book_id, d.carddav_uid) as { id: string; fn: string; dirty: number }[];
+    // Two copies with edits not yet sent: only the first one's edit is kept.
+    // Say so, instead of dropping the other without a word (review 2026-12-24).
+    const dirtyDropped = copies.slice(1).filter((c) => c.dirty).length;
+    if (dirtyDropped > 0) summary.details.push(`"${copies[0].fn}": ${dirtyDropped + 1} copies had changes not yet sent; kept the most edited one, the other change${dirtyDropped === 1 ? " was" : "s were"} dropped.`);
     for (const c of copies.slice(1)) {
       db.prepare(`DELETE FROM contacts WHERE id = ?`).run(c.id);
       summary.contactsRemoved++;
@@ -801,7 +1087,7 @@ export function dedupeDatabase(dryRun = false): DedupeSummary {
     summary.details.push(`Removed ${phantomCount} group-card row(s) that were appearing as empty contacts.`);
   }
 
-  if (summary.details.length === 0) summary.details.push("No duplicates found — nothing to clean up.");
+  if (summary.details.length === 0) summary.details.push("No duplicates found, nothing to clean up.");
     return summary;
   } finally {
     if (dryRun) db.exec("ROLLBACK");
@@ -905,12 +1191,20 @@ export function taskUpdate(id: string, patch: Partial<Task>): Task {
   // server: a CalDAV object can't move between collections in place, so leave a
   // tombstone on the OLD list (the delete-push removes the old server object) and
   // clear this row's CalDAV identity so it is recreated fresh on the new list.
-  // Unsynced tasks (no caldav_uid) just move — nothing to clean up on the server.
+  // Unsynced tasks (no caldav_uid) just move: nothing to clean up on the server.
   if (listChanged && current.caldav_uid) {
-    tombstoneMovedObject(current.list_id, current.title, current.caldav_uid, current.caldav_href, current.caldav_etag);
+    tombstoneMovedObject(current.list_id, current.title, current.caldav_uid, current.caldav_href, current.caldav_etag, id, movedContent("tasks", current));
     merged.caldav_uid = null;
     merged.caldav_href = null;
     merged.caldav_etag = null;
+  }
+  // Moved back into a list whose delete for it still waits: take that server
+  // copy back (independent review 2026-12-24, M1).
+  const back = listChanged ? takeWaitingMove("tasks", id, merged.list_id) : null;
+  if (back) {
+    merged.caldav_uid = back.uid;
+    merged.caldav_href = back.href;
+    merged.caldav_etag = back.etag;
   }
   db.prepare(
     `UPDATE tasks SET list_id=?, parent_id=?, title=?, notes=?, due_date=?, start_date=?,
@@ -962,14 +1256,14 @@ export function taskUpdate(id: string, patch: Partial<Task>): Task {
 function moveSubtreeToList(parentId: string, listId: string): void {
   const db = getDb();
   const children = db
-    .prepare(`SELECT id, list_id, title, caldav_uid, caldav_href, caldav_etag FROM tasks WHERE parent_id = ? AND deleted = 0`)
-    .all(parentId) as Array<{ id: string; list_id: string; title: string; caldav_uid: string | null; caldav_href: string | null; caldav_etag: string | null }>;
+    .prepare(`SELECT * FROM tasks WHERE parent_id = ? AND deleted = 0`)
+    .all(parentId) as unknown as Task[];
   for (const child of children) {
     if (child.list_id !== listId) {
       if (child.caldav_uid) {
-        // Already on the server under the old list — tombstone the old object and
+        // Already on the server under the old list: tombstone the old object and
         // clear this row's identity so it re-creates, nested, on the new list.
-        tombstoneMovedObject(child.list_id, child.title, child.caldav_uid, child.caldav_href, child.caldav_etag);
+        tombstoneMovedObject(child.list_id, child.title, child.caldav_uid, child.caldav_href, child.caldav_etag, child.id, movedContent("tasks", child));
         db.prepare(
           `UPDATE tasks SET list_id = ?, caldav_uid = NULL, caldav_href = NULL, caldav_etag = NULL, dirty = 1, updated_at = ? WHERE id = ?`
         ).run(listId, nowIso(), child.id);
@@ -977,6 +1271,7 @@ function moveSubtreeToList(parentId: string, listId: string): void {
         db.prepare(`UPDATE tasks SET list_id = ?, dirty = 1, updated_at = ? WHERE id = ?`)
           .run(listId, nowIso(), child.id);
       }
+      restoreWaitingMove("tasks", child.id, listId);
     }
     // Recurse regardless, so a grandchild that lagged behind still follows.
     moveSubtreeToList(child.id, listId);
@@ -989,13 +1284,43 @@ function moveSubtreeToList(parentId: string, listId: string): void {
  *  the tombstone. This is how a synced task "moves" between collections: delete
  *  from the old, recreate in the new (CalDAV has no in-place move). The row is
  *  parentless and deleted, so it never shows in the UI or in a subtree walk. */
-function tombstoneMovedObject(oldListId: string, title: string, uid: string, href: string | null, etag: string | null): void {
+/** A row moved back into a list whose delete for it still waits (a tombstone
+ *  with moved_to = this row, left by the move away): cancels that delete and
+ *  hands back the server identity it carried, so the row updates its old server
+ *  copy instead of being created again under the same file name, which the
+ *  server refuses while the old copy is there (independent review 2026-12-24,
+ *  M1). Null when there is no such tombstone. The caller writes the identity. */
+function takeWaitingMove(
+  table: "tasks" | "events" | "contacts", rowId: string, parentId: string
+): { uid: string; href: string | null; etag: string | null } | null {
+  const db = getDb();
+  const c = table === "contacts" ? { parent: "address_book_id", uid: "carddav_uid", href: "carddav_href", etag: "carddav_etag" } : { parent: "list_id", uid: "caldav_uid", href: "caldav_href", etag: "caldav_etag" };
+  const t = db
+    .prepare(`SELECT id, ${c.uid} AS uid, ${c.href} AS href, ${c.etag} AS etag FROM ${table} WHERE moved_to = ? AND ${c.parent} = ? AND deleted = 1 AND ${c.uid} IS NOT NULL ORDER BY created_at DESC LIMIT 1`)
+    .get(rowId, parentId) as { id: string; uid: string; href: string | null; etag: string | null } | undefined;
+  if (!t) return null;
+  // Only the newest: another waiting delete for this row here (a move during
+  // an upload and a move back, in an unusual order) names another server
+  // copy, which still goes, since the row is back in its list (see
+  // movedCopyStored). Deleting them all left that copy on the server, and the
+  // pull brought it back as a second item (re-review of round 3).
+  db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(t.id);
+  return { uid: t.uid, href: t.href, etag: t.etag };
+}
+
+/** takeWaitingMove for a row moved by raw SQL: writes the identity back too. */
+function restoreWaitingMove(table: "tasks" | "events", rowId: string, listId: string): void {
+  const back = takeWaitingMove(table, rowId, listId);
+  if (back) getDb().prepare(`UPDATE ${table} SET caldav_uid = ?, caldav_href = ?, caldav_etag = ? WHERE id = ?`).run(back.uid, back.href, back.etag, rowId);
+}
+
+function tombstoneMovedObject(oldListId: string, title: string, uid: string, href: string | null, etag: string | null, movedTo: string, content: string): void {
   const db = getDb();
   const now = nowIso();
   db.prepare(
-    `INSERT INTO tasks (id, list_id, parent_id, title, notes, due_date, start_date, priority, completed, completed_at, recurrence, tags, sort_order, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at)
-     VALUES (?, ?, NULL, ?, '', NULL, NULL, 0, 0, NULL, NULL, '', 0, ?, ?, ?, 1, 0, ?, ?)`
-  ).run(nanoid(), oldListId, title, uid, href, etag, now, now);
+    `INSERT INTO tasks (id, list_id, parent_id, title, notes, due_date, start_date, priority, completed, completed_at, recurrence, tags, sort_order, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at, moved_to, moved_content)
+     VALUES (?, ?, NULL, ?, '', NULL, NULL, 0, 0, NULL, NULL, '', 0, ?, ?, ?, 1, 0, ?, ?, ?, ?)`
+  ).run(nanoid(), oldListId, title, uid, href, etag, now, now, movedTo, content);
 }
 
 /** Next occurrence strictly after `due` per the task's RRULE, in the same
@@ -1182,6 +1507,31 @@ export function eventUpdate(id: string, patch: Partial<CalendarEvent>): Calendar
   // CalDAV clients recognize a genuine revision.
   const sequence = dirty === 1 && !isSyncUpdate ? current.sequence + 1 : current.sequence;
   const merged: CalendarEvent = { ...current, ...patch, dirty, sequence, updated_at: nowIso() };
+  // A calendar change (the event panel) is a move, as in taskUpdate: a server
+  // copy can't move between calendars in place, so the old calendar gets a
+  // delete that waits for the moved event (moved_to) and the event is sent
+  // to its new calendar as new. Before, it kept its UID and address, and the
+  // old calendar's pull brought the old copy back as a second event
+  // (independent review 2026-12-24).
+  const listChanged = !isSyncUpdate && patch.list_id !== undefined && merged.list_id !== current.list_id;
+  if (listChanged && current.caldav_uid) {
+    const now = nowIso();
+    db.prepare(
+      `INSERT INTO events (id, list_id, title, start_date, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at, moved_to, moved_content)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)`
+    ).run(nanoid(), current.list_id, current.title, current.start_date, current.caldav_uid, current.caldav_href, current.caldav_etag, now, now, id, movedContent("events", current));
+    merged.caldav_uid = null;
+    merged.caldav_href = null;
+    merged.caldav_etag = null;
+  }
+  // Moved back into a calendar whose delete for it still waits: take that
+  // server copy back (M1).
+  const back = listChanged ? takeWaitingMove("events", id, merged.list_id) : null;
+  if (back) {
+    merged.caldav_uid = back.uid;
+    merged.caldav_href = back.href;
+    merged.caldav_etag = back.etag;
+  }
   db.prepare(
     `UPDATE events SET list_id=?, title=?, notes=?, location=?, start_date=?, end_date=?, all_day=?,
      recurrence=?, exdates=?, overrides=?, tags=?, caldav_uid=?, caldav_href=?, caldav_etag=?, deleted=?, dirty=?, sequence=?, updated_at=?
@@ -1226,7 +1576,7 @@ export function eventDelete(id: string, hard = false) {
   }
 }
 
-/** All events (including soft-deleted) for a list, keyed by CalDAV uid — used by
+/** All events (including soft-deleted) for a list, keyed by CalDAV uid, used by
  *  the sync engine to diff against what the server currently has. */
 export function eventsByListWithUid(listId: string): Map<string, CalendarEvent> {
   const rows = getDb()
@@ -1300,10 +1650,15 @@ export function eventUpsertFromRemote(
  *  (hard delete). Skips rows with unpushed local edits (`dirty`) so a
  *  same-round-trip remote deletion can't silently destroy in-flight edits --
  *  those get left as a local-only orphan instead, which the push phase will
- *  simply recreate as a new event on the next sync. */
+ *  simply recreate as a new event on the next sync. Deleted rows are left to
+ *  the delete loop, as tasksPruneMissing does: a delete a move left waits
+ *  there, and an old copy the parser can't read is not listed, so the prune
+ *  dropped that delete before it was tried and answered, and Merge into then
+ *  took the list for empty (review of round 5, R5-2). The loop ends a delete
+ *  on its own when the server says the item is gone (404). */
 export function eventsPruneMissing(listId: string, remoteUids: Set<string>) {
   const db = getDb();
-  const local = db.prepare(`SELECT id, caldav_uid, dirty FROM events WHERE list_id = ?`).all(listId) as { id: string; caldav_uid: string | null; dirty: 0 | 1 }[];
+  const local = db.prepare(`SELECT id, caldav_uid, dirty FROM events WHERE list_id = ? AND deleted = 0`).all(listId) as { id: string; caldav_uid: string | null; dirty: 0 | 1 }[];
   for (const row of local) {
     if (row.caldav_uid && !remoteUids.has(row.caldav_uid) && !row.dirty) {
       db.prepare(`DELETE FROM events WHERE id = ?`).run(row.id);
@@ -1705,6 +2060,14 @@ export function contactUpdate(id: string, patch: Partial<Contact>): Contact {
       merged.carddav_etag = null;
     }
   }
+  // Moved back into a book whose delete for it still waits: take that server
+  // card back (independent review 2026-12-24, M1 and S1).
+  const back = bookChanged ? takeWaitingMove("contacts", id, merged.address_book_id) : null;
+  if (back) {
+    merged.carddav_uid = back.uid;
+    merged.carddav_href = back.href;
+    merged.carddav_etag = back.etag;
+  }
   db.prepare(
     `UPDATE contacts SET address_book_id=?, fn=?, prefix=?, first_name=?, middle_name=?, last_name=?, suffix=?, nickname=?, org=?, title=?, bday=?, anniversary=?, notes=?, categories=?, photo=?, phones=?, emails=?, addresses=?, urls=?, impps=?, related=?, raw_vcard=?, carddav_uid=?, carddav_href=?, carddav_etag=?, deleted=?, dirty=?, sequence=?, updated_at=? WHERE id=?`
   ).run(
@@ -1749,9 +2112,23 @@ export function contactUpdate(id: string, patch: Partial<Contact>): Contact {
 function tombstoneMovedContact(c: Contact): void {
   const now = nowIso();
   getDb().prepare(
-    `INSERT INTO contacts (id, address_book_id, fn, carddav_uid, carddav_href, carddav_etag, deleted, dirty, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`
-  ).run(nanoid(), c.address_book_id, c.fn, c.carddav_uid, c.carddav_href, c.carddav_etag, now, now);
+    `INSERT INTO contacts (id, address_book_id, fn, carddav_uid, carddav_href, carddav_etag, deleted, dirty, created_at, updated_at, moved_to, moved_content)
+     VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)`
+  ).run(nanoid(), c.address_book_id, c.fn, c.carddav_uid, c.carddav_href, c.carddav_etag, now, now, c.id, movedContent("contacts", c));
+}
+
+/** movedCopyStored for contacts: the delete a move to another book left waits
+ *  until the moved card is stored (it has a server UID when its book is
+ *  linked), so a card the new book's server refused is never on no server at
+ *  all (independent review 2026-12-24, S1). */
+export function movedContactStored(movedTo: string, ownBookId: string): boolean {
+  const r = getDb()
+    .prepare(`SELECT c.deleted AS deleted, c.carddav_uid AS uid, c.address_book_id AS book, b.carddav_account_id AS account, b.carddav_addressbook_url AS url FROM contacts c LEFT JOIN address_books b ON b.id = c.address_book_id WHERE c.id = ?`)
+    .get(movedTo) as { deleted: number; uid: string | null; book: string; account: string | null; url: string | null } | undefined;
+  if (!r || r.deleted) return true;
+  if (r.book === ownBookId) return true;
+  if (!r.account || !r.url) return true;
+  return !!r.uid;
 }
 
 export function contactDelete(id: string, hard = false) {
@@ -1790,11 +2167,12 @@ export function contactsByBookWithUid(bookId: string): Map<string, Contact> {
 }
 
 /** Removes local contacts for this book whose uid is no longer present remotely
- *  (hard delete). Skips rows with unpushed local edits (`dirty`). */
+ *  (hard delete). Skips rows with unpushed local edits (`dirty`), and deleted
+ *  rows, which the delete loop ends itself (as eventsPruneMissing, R5-2). */
 export function contactsPruneMissing(bookId: string, remoteUids: Set<string>) {
   const db = getDb();
   const local = db
-    .prepare(`SELECT id, carddav_uid, dirty FROM contacts WHERE address_book_id = ?`)
+    .prepare(`SELECT id, carddav_uid, dirty FROM contacts WHERE address_book_id = ? AND deleted = 0`)
     .all(bookId) as { id: string; carddav_uid: string | null; dirty: 0 | 1 }[];
   for (const row of local) {
     if (row.carddav_uid && !remoteUids.has(row.carddav_uid) && !row.dirty) {
