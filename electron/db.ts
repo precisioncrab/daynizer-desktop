@@ -1413,6 +1413,31 @@ export function eventUpdate(id: string, patch: Partial<CalendarEvent>): Calendar
   // CalDAV clients recognize a genuine revision.
   const sequence = dirty === 1 && !isSyncUpdate ? current.sequence + 1 : current.sequence;
   const merged: CalendarEvent = { ...current, ...patch, dirty, sequence, updated_at: nowIso() };
+  // A calendar change (the event panel) is a move, as in taskUpdate: a server
+  // copy can't move between calendars in place, so the old calendar gets a
+  // delete that waits for the moved event (moved_to) and the event is sent
+  // to its new calendar as new. Before, it kept its UID and address, and the
+  // old calendar's pull brought the old copy back as a second event
+  // (independent review 2026-12-24).
+  const listChanged = !isSyncUpdate && patch.list_id !== undefined && merged.list_id !== current.list_id;
+  if (listChanged && current.caldav_uid) {
+    const now = nowIso();
+    db.prepare(
+      `INSERT INTO events (id, list_id, title, start_date, caldav_uid, caldav_href, caldav_etag, deleted, dirty, created_at, updated_at, moved_to)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`
+    ).run(nanoid(), current.list_id, current.title, current.start_date, current.caldav_uid, current.caldav_href, current.caldav_etag, now, now, id);
+    merged.caldav_uid = null;
+    merged.caldav_href = null;
+    merged.caldav_etag = null;
+  }
+  // Moved back into a calendar whose delete for it still waits: take that
+  // server copy back (M1).
+  const back = listChanged ? takeWaitingMove("events", id, merged.list_id) : null;
+  if (back) {
+    merged.caldav_uid = back.uid;
+    merged.caldav_href = back.href;
+    merged.caldav_etag = back.etag;
+  }
   db.prepare(
     `UPDATE events SET list_id=?, title=?, notes=?, location=?, start_date=?, end_date=?, all_day=?,
      recurrence=?, exdates=?, overrides=?, tags=?, caldav_uid=?, caldav_href=?, caldav_etag=?, deleted=?, dirty=?, sequence=?, updated_at=?

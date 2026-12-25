@@ -52,6 +52,9 @@
   and the merged list, with its calendar, is kept until then. The same holds for a task moved to
   another list, and for a contact moved to another address book; an item moved away and back before
   a sync simply keeps its server copy. Desktop app and Thunderbird add-on.
+- **Fixed: changing an event's calendar left a second copy in the old one.** Picking another calendar
+  for an event in the event panel kept its server copy in the old calendar, whose next sync brought
+  it back. Now the event moves like a task does. Desktop app and Thunderbird add-on.
 - **Delete and Merge into say what they delete on the server.** Deleting a synced list, or merging it
   into another, deletes its whole calendar on the server, events and items Daynizer can't read
   included. The confirmation now says so, and it also says when items moved out of that list (or
