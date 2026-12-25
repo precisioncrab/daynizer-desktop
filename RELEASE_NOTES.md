@@ -78,8 +78,9 @@
 - **A moved item's old copy that can't be deleted is said.** When the old copy of a moved task, event
   or contact was changed on another device into something Daynizer can't read, the server refused
   its delete without a word (for a task, at every sync, for good). Now the sync says which item and
-  in which list the old copy is; it stays on the server, so nothing is lost. Desktop app and
-  Thunderbird add-on.
+  in which list the old copy is; it stays on the server, so nothing is lost. If you then delete the
+  moved copy, that old copy is left on the server (Daynizer can't show it, so it never deletes it
+  unseen), and the sync says so once. Desktop app and Thunderbird add-on.
 - **Merge into and Copy to... read "both copies are kept" right.** Merge into now shows that message
   when one of its own syncs keeps both copies of an item (before, it was only in the sync log). When
   the merged list has to stay, it now says to check what is left in it before deleting it, instead of

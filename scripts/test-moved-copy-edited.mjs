@@ -340,6 +340,24 @@ async function run(label, api) {
     const told = (name, kind) => odd.filter((e) => e.startsWith(`"${name}" was moved to another ${kind}, but its old copy in "A" can't be deleted`)).length;
     check(told("Odd task", "list") === 2 && told("Odd event", "calendar") === 2, `a move's delete refused for an old copy not listed: said at every sync (task ${told("Odd task", "list")}, event ${told("Odd event", "calendar")}; ${odd.join(" | ") || "nothing said"})`);
     check((await onServer(srv, oT.caldav_href)) && (await onServer(srv, oE.caldav_href)) && waiting() === 2, `and nothing is deleted: both old files stay, both deletes wait (${waiting()} waiting)`);
+
+    // 6. The user now deletes the moved copies here (review of round 5, R5-3).
+    //    The message no longer says to delete "the copy you don't want", and
+    //    deleting the moved copy leaves the old one alone: the old copies stay
+    //    on the server, their deletes are cleared, and that is said once.
+    check(odd.length > 0 && !odd.some((e) => e.includes("delete the copy you don't want")) && odd.some((e) => e.includes("deleting the moved copy here leaves the old one alone")), "R5-3: the message names only steps that keep a copy");
+    const inBT = (await db.taskGet(oddT.id)).caldav_href;
+    const inBE = (await db.eventGet(oddE.id)).caldav_href;
+    await db.taskDelete(oddT.id);
+    await db.eventDelete(oddE.id);
+    if (persist) await persist();
+    const after = [];
+    for (let i = 0; i < 2; i++) after.push(...(await syncAll()));
+    check(!!inBT && !!inBE && !(await onServer(srv, inBT)) && !(await onServer(srv, inBE)), "R5-3: the moved copies are deleted, here and on the server");
+    check((await onServer(srv, oT.caldav_href)) && (await onServer(srv, oE.caldav_href)), "R5-3: the old copies, changed on another device, stay on the server");
+    check(waiting() === 0, `R5-3: and their deletes are cleared (${waiting()} waiting)`);
+    const leftSaid = (name) => after.filter((e) => e.startsWith(`The moved copy of "${name}" was deleted, but its old copy in "A" was changed on another device`)).length;
+    check(leftSaid("Odd task") === 1 && leftSaid("Odd event") === 1, `R5-3: said once each (${after.join(" | ") || "nothing said"})`);
   } finally {
     await srv.stop();
   }

@@ -1141,6 +1141,9 @@ async function syncEvents(client: Client, list: TaskList): Promise<string[]> {
       const movedRow = e.moved_to ? eventGet(e.moved_to) : undefined;
       const isMove = !!movedRow && !movedRow.deleted && movedRow.list_id !== e.list_id;
       const listed = remoteByUid.get(e.caldav_uid!);
+      // As for tasks: a moved copy deleted since, and an old copy this sync
+      // can't read (R5-3).
+      const unreadAfterMovedGone = !!e.moved_to && (!movedRow || !!movedRow.deleted) && !listed;
       // Compared with the moved copy now and with the event at the move, so a
       // copy only written again elsewhere is not taken for a change (R4-2).
       const eAtMove = movedSnapshot<CalendarEvent>(e);
@@ -1179,11 +1182,18 @@ async function syncEvents(client: Client, list: TaskList): Promise<string[]> {
         // The pull skips deleted rows, so this stale etag would fail every sync
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
         // Not for a move's delete, which the next sync checks again (round 4).
-        if (res?.status === 412 && !isMove) {
+        if (res?.status === 412 && !isMove && !unreadAfterMovedGone) {
           syncLog(`delete got 412 for "${e.title}" (${e.caldav_uid}), retrying without etag`);
           res = await client.deleteCalendarObject({ calendarObject: { url: eTarget, etag: "" } });
         }
         gone = res?.ok === true || isNotFound(res?.status);
+        if (!gone && unreadAfterMovedGone && res?.status === 412) {
+          // Left on the server, the delete cleared (R5-3, as for tasks).
+          syncLog(`event delete for "${e.title}" dropped: its moved copy was deleted, and its old copy was changed into one this sync can't read; that copy is left on the server`);
+          eventDelete(e.id, true);
+          notices.push(leftUnreadCopyMessage(e.title, list.name));
+          continue;
+        }
         if (!gone) {
           syncLog(`event delete kept pending for "${e.title}" (${e.caldav_uid}): HTTP ${res?.status ?? "?"}`);
           // A move's delete refused for an old copy this sync didn't list (one
@@ -1602,6 +1612,10 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       const movedRow = t.moved_to ? taskGet(t.moved_to) : undefined;
       const isMove = !!movedRow && !movedRow.deleted && movedRow.list_id !== t.list_id;
       const listed = remoteByUid.get(t.caldav_uid!);
+      // Its moved copy was deleted since (here, or on another device) while
+      // this delete waited, and the old copy is one this sync can't read: it
+      // is deleted only if unchanged (R5-3, see unreadMoveMessage).
+      const unreadAfterMovedGone = !!t.moved_to && (!movedRow || !!movedRow.deleted) && !listed;
       if (isMove && listed && !sameEtag(listed.etag, t.caldav_etag)) {
         const parsed = parseVTodo(listed.data)!;
         // Compared with the moved copy now and with the task at the move, so a
@@ -1650,11 +1664,25 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
         // Not for a move's delete: there it was changed during this sync, and
         // the next sync checks it again (round 4).
-        if (res?.status === 412 && !isMove) {
+        // Nor for an old copy this sync can't read whose moved copy was
+        // deleted: see below.
+        if (res?.status === 412 && !isMove && !unreadAfterMovedGone) {
           syncLog(`delete got 412 for "${t.title}" (${t.caldav_uid}), retrying without etag`);
           res = await client.deleteCalendarObject({ calendarObject: { url: target, etag: "" } });
         }
         gone = res?.ok === true || isNotFound(res?.status);
+        if (!gone && unreadAfterMovedGone && res?.status === 412) {
+          // Changed on another device into something this sync can't read,
+          // and the moved copy is deleted: the user never saw that version,
+          // so it is left on the server and the delete is cleared. Before,
+          // the delete went again without If-Match, and deleting the moved
+          // copy (as the old message advised) left no copy anywhere (review
+          // of round 5, R5-3).
+          syncLog(`task delete for "${t.title}" dropped: its moved copy was deleted, and its old copy was changed into one this sync can't read; that copy is left on the server`);
+          taskDelete(t.id, true);
+          result.errors.push(leftUnreadCopyMessage(t.title, list.name));
+          continue;
+        }
         if (!gone && isMove && res?.status === 412 && listed) {
           syncLog(`task delete for "${t.title}" waits: its old copy changed during this sync, checked again next sync`);
         } else if (!gone && isMove && res?.status === 412) {
@@ -1691,7 +1719,18 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
  *  to compare: the delete waits as before, but no longer in silence (review of
  *  round 4, minor). */
 export function unreadMoveMessage(title: string, kind: "list" | "calendar" | "address book", from: string): string {
-  return `"${title}" was moved to another ${kind}, but its old copy in "${from}" can't be deleted: the server says it was changed, and Daynizer can't read that copy to check what changed. It stays there, so nothing is lost; check it on another device and delete the copy you don't want.`;
+  // Not "delete the copy you don't want": deleting the moved copy here used to
+  // delete the old one too (review of round 5, R5-3). Now it leaves it alone
+  // (leftUnreadCopyMessage), and the advice names only steps that keep a copy.
+  return `"${title}" was moved to another ${kind}, but its old copy in "${from}" can't be deleted: the server says it was changed, and Daynizer can't read that copy to check what changed. Both copies stay, so nothing is lost. To see the old one, open "${from}" on another device, and delete it there if you don't want it; deleting the moved copy here leaves the old one alone.`;
+}
+
+/** The sync error when the moved copy of an item was deleted while its old
+ *  copy's delete waited on an old copy the sync can't read (unreadMoveMessage):
+ *  that old copy is left on the server, unseen here, and its delete is cleared
+ *  (review of round 5, R5-3). */
+export function leftUnreadCopyMessage(title: string, from: string): string {
+  return `The moved copy of "${title}" was deleted, but its old copy in "${from}" was changed on another device and Daynizer can't read it, so that copy was kept on the server. If you don't want it, delete it on the other device.`;
 }
 
 /** The sync error for a moved item whose upload to its new list or address

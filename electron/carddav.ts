@@ -35,7 +35,7 @@ import {
 } from "./db.js";
 import { parseVCard, parseGroupCard, contactToVCard, cardWithUid, displayName, ParsedContact } from "./vcard.js";
 // Reuse the CalDAV account plumbing: same server credentials + logging.
-import { decryptPassword, syncLog, davFetchFor, refusedMoveMessage, unreadMoveMessage } from "./caldav.js";
+import { decryptPassword, syncLog, davFetchFor, refusedMoveMessage, unreadMoveMessage, leftUnreadCopyMessage } from "./caldav.js";
 
 /** Compare two object URLs by path only (servers report absolute or relative). */
 function samePath(a: string, b: string): boolean {
@@ -662,6 +662,9 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
       const movedRow = c.moved_to ? contactGet(c.moved_to) : undefined;
       const isMove = !!movedRow && !movedRow.deleted && movedRow.address_book_id !== c.address_book_id;
       const listed = remoteByUid.get(c.carddav_uid!);
+      // As for tasks: a moved card deleted since, and an old card this sync
+      // can't read (R5-3).
+      const unreadAfterMovedGone = !!c.moved_to && (!movedRow || !!movedRow.deleted) && !listed;
       // Compared with the moved card now and with the card at the move, so a
       // card only written again elsewhere is not taken for a change (R4-2).
       const atMove = movedSnapshot<Contact>(c);
@@ -682,11 +685,18 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
         // The pull skips deleted rows, so this stale etag would fail every sync
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
         // Not for a move's delete, which the next sync checks again (round 4).
-        if (res?.status === 412 && !isMove) {
+        if (res?.status === 412 && !isMove && !unreadAfterMovedGone) {
           syncLog(`contact delete got 412 for "${c.fn}", retrying without etag`);
           res = await client.deleteVCard({ vCard: { url: target, etag: "" } });
         }
         gone = res?.ok === true || res?.status === 404 || res?.status === 410;
+        if (!gone && unreadAfterMovedGone && res?.status === 412) {
+          // Left on the server, the delete cleared (R5-3, as for tasks).
+          syncLog(`contact delete for "${c.fn}" dropped: its moved card was deleted, and its old card was changed into one this sync can't read; that card is left on the server`);
+          contactDelete(c.id, true);
+          result.errors.push(leftUnreadCopyMessage(c.fn, book.name));
+          continue;
+        }
         if (!gone) syncLog(`contact delete kept pending for "${c.fn}": HTTP ${res?.status ?? "?"}`);
         // A move's delete refused for an old card this sync didn't list (one
         // the parser can't read): it waits, but is said (review of round 4).
