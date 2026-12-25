@@ -1210,7 +1210,12 @@ function takeWaitingMove(
     .prepare(`SELECT id, ${c.uid} AS uid, ${c.href} AS href, ${c.etag} AS etag FROM ${table} WHERE moved_to = ? AND ${c.parent} = ? AND deleted = 1 AND ${c.uid} IS NOT NULL ORDER BY created_at DESC LIMIT 1`)
     .get(rowId, parentId) as { id: string; uid: string; href: string | null; etag: string | null } | undefined;
   if (!t) return null;
-  db.prepare(`DELETE FROM ${table} WHERE moved_to = ? AND ${c.parent} = ? AND deleted = 1`).run(rowId, parentId);
+  // Only the newest: another waiting delete for this row here (a move during
+  // an upload and a move back, in an unusual order) names another server
+  // copy, which still goes, since the row is back in its list (see
+  // movedCopyStored). Deleting them all left that copy on the server, and the
+  // pull brought it back as a second item (re-review of round 3).
+  db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(t.id);
   return { uid: t.uid, href: t.href, etag: t.etag };
 }
 

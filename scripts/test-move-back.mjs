@@ -196,6 +196,27 @@ async function run(label, api) {
     for (let i = 0; i < 3; i++) await syncAll();
     const n2 = await db.taskGet(n.id);
     check(!!n2.caldav_uid && n2.dirty === 0 && tombs() === 0, "moved back another way: stored again after a sync or two, nothing waits");
+
+    // 6. Two waiting deletes for one task in one list, with different server
+    //    copies (a move during an upload and a move back, in an unusual order;
+    //    made here by hand from a second synced task). Moving back takes the
+    //    newest one's server copy and leaves the other to delete its own, so no
+    //    second copy comes back from the server (round 4 item 3).
+    const o = await db.taskCreate({ list_id: A.id, title: "Other copy" });
+    const x = await db.taskCreate({ list_id: A.id, title: "Two waits" });
+    await syncAll();
+    const o1 = await db.taskGet(o.id);
+    const x1 = await db.taskGet(x.id);
+    rawDb.prepare(`UPDATE tasks SET deleted = 1, moved_to = ?, created_at = ? WHERE id = ?`).run(x.id, "2000-01-01T00:00:00.000Z", o.id);
+    await db.taskUpdate(x.id, { list_id: B.id });
+    await db.taskUpdate(x.id, { list_id: A.id, notes: "back, two waits" });
+    if (persist) await persist();
+    errors = [];
+    for (let i = 0; i < 2; i++) errors.push(...(await syncAll()));
+    const x2 = await db.taskGet(x.id);
+    const others = rawDb.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE title = 'Other copy' AND deleted = 0`).get().n;
+    check(errors.length === 0 && x2.caldav_uid === x1.caldav_uid && x2.dirty === 0, `two waiting deletes: the task takes the newest one's server copy (${errors.join("; ") || "no errors"})`);
+    check(!(await onServer(srv, new URL(o1.caldav_href).pathname)) && others === 0 && tombs() === 0, `two waiting deletes: the other server copy is deleted, not brought back (${others} brought back)`);
   } finally {
     await srv.stop();
   }
