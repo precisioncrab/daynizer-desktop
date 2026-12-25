@@ -89,6 +89,13 @@
 - **Fixed: changing an event's calendar left a second copy in the old one.** Picking another calendar
   for an event in the event panel kept its server copy in the old calendar, whose next sync brought
   it back. Now the event moves like a task does. Desktop app and Thunderbird add-on.
+- **Fixed: moving a meeting to another calendar could cancel it for the others.** Moving an event that
+  has an organizer or attendees (an invitation you got, or one you sent) to another calendar, in the
+  event panel or by Merge into, deleted its old copy, and servers that send invitations (Nextcloud,
+  iCloud, Google, Fastmail) then sent the attendees a cancellation, or declined the invitation for
+  you. The moved copy has no attendees, since Daynizer doesn't keep them. Now the old copy of such an
+  event stays in its old calendar, and the sync says so; you have two copies, and nobody is told
+  anything. Desktop app and Thunderbird add-on.
 - **Fixed: an item moved away and back could, rarely, come back twice.** When an item had moved out
   of a list twice before that list synced (once while a sync was sending it), moving it back kept one
   of its two old server copies and forgot the other, which the next sync brought back as a second

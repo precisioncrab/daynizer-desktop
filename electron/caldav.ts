@@ -1147,8 +1147,16 @@ async function syncEvents(client: Client, list: TaskList): Promise<string[]> {
       // Compared with the moved copy now and with the event at the move, so a
       // copy only written again elsewhere is not taken for a change (R4-2).
       const eAtMove = movedSnapshot<CalendarEvent>(e);
-      if (isMove && listed && !sameEtag(listed.etag, e.caldav_etag) && !sameEventContent(movedRow!, listed.parsed) && !(eAtMove && sameEventContent(eAtMove, listed.parsed))) {
-        const parsed = listed.parsed;
+      const changedElsewhere = isMove && !!listed && !sameEtag(listed.etag, e.caldav_etag) && !sameEventContent(movedRow!, listed.parsed) && !(eAtMove && sameEventContent(eAtMove, listed.parsed));
+      // A meeting (an ORGANIZER or ATTENDEE in the server's copy): deleting the
+      // old copy would make a server that schedules (Nextcloud, iCloud, Google,
+      // Fastmail, SOGo) send the attendees a cancellation, or the organizer a
+      // decline, and the moved copy has neither (Daynizer doesn't model them).
+      // So it is kept, the same way (review of round 5, R5-1). An old copy this
+      // sync can't read is handled as before.
+      const meeting = isMove && !!listed && listed.parsed.meeting;
+      if (changedElsewhere || meeting) {
+        const parsed = listed!.parsed;
         eventUpdate(e.id, {
           title: parsed.title,
           notes: parsed.notes,
@@ -1161,13 +1169,18 @@ async function syncEvents(client: Client, list: TaskList): Promise<string[]> {
           overrides: JSON.stringify(parsed.overrides),
           tags: parsed.tags,
           deleted: 0,
-          caldav_href: listed.url,
-          caldav_etag: listed.etag
+          caldav_href: listed!.url,
+          caldav_etag: listed!.etag
         });
         clearMovedTo("events", e.id);
         mergeRemindersFromRemote("event", e.id, parsed.reminderOffsets);
-        syncLog(`event "${parsed.title}" (${e.caldav_uid}) was changed on another device after its move: its old copy is kept in "${list.name}"`);
-        notices.push(`"${parsed.title}" was changed on another device after it was moved to another calendar, so both copies are kept: this one in "${list.name}" and the moved one in its new calendar.`);
+        if (changedElsewhere) {
+          syncLog(`event "${parsed.title}" (${e.caldav_uid}) was changed on another device after its move: its old copy is kept in "${list.name}"`);
+          notices.push(`"${parsed.title}" was changed on another device after it was moved to another calendar, so both copies are kept: this one in "${list.name}" and the moved one in its new calendar.`);
+        } else {
+          syncLog(`event "${parsed.title}" (${e.caldav_uid}) is a meeting: its old copy is kept in "${list.name}", not deleted, so no cancellation or decline is sent`);
+          notices.push(meetingKeptMessage(parsed.title, list.name));
+        }
         continue;
       }
       // Same guard as tasks: only hard-delete locally once the server copy is
@@ -1723,6 +1736,15 @@ export function unreadMoveMessage(title: string, kind: "list" | "calendar" | "ad
   // delete the old one too (review of round 5, R5-3). Now it leaves it alone
   // (leftUnreadCopyMessage), and the advice names only steps that keep a copy.
   return `"${title}" was moved to another ${kind}, but its old copy in "${from}" can't be deleted: the server says it was changed, and Daynizer can't read that copy to check what changed. Both copies stay, so nothing is lost. To see the old one, open "${from}" on another device, and delete it there if you don't want it; deleting the moved copy here leaves the old one alone.`;
+}
+
+/** The notice when a moved event's old copy is a meeting (it has an
+ *  ORGANIZER or ATTENDEE), so it is kept instead of deleted: deleting it would
+ *  send the others a cancellation, or decline the invitation (review of round
+ *  5, R5-1). Worded like the other "both copies are kept" notices, so Merge
+ *  into and Copy to... read it as one (src/syncNotices.ts). */
+export function meetingKeptMessage(title: string, from: string): string {
+  return `"${title}" has other people on it (an organizer or attendees), so both copies are kept: this one in "${from}" and the moved one in its new calendar. Deleting the one in "${from}" would send them a cancellation, or decline the invitation; if you don't want it, delete it in the app the invitation came to.`;
 }
 
 /** The sync error when the moved copy of an item was deleted while its old
