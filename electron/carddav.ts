@@ -30,11 +30,12 @@ import {
   contactGet,
   sameEtag,
   clearMovedTo,
-  movedSnapshot
+  movedSnapshot,
+  waitingMoveFrom
 } from "./db.js";
 import { parseVCard, parseGroupCard, contactToVCard, cardWithUid, displayName, ParsedContact } from "./vcard.js";
 // Reuse the CalDAV account plumbing: same server credentials + logging.
-import { decryptPassword, syncLog, davFetchFor } from "./caldav.js";
+import { decryptPassword, syncLog, davFetchFor, refusedMoveMessage } from "./caldav.js";
 
 /** Compare two object URLs by path only (servers report absolute or relative). */
 function samePath(a: string, b: string): boolean {
@@ -553,7 +554,8 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
           result.pushed++;
         } catch (err: any) {
           syncLog(`push create FAILED for contact "${local.fn}": ${err?.message || err}`);
-          result.errors.push(`Create failed for "${local.fn}": ${err?.message || err}`);
+          const from = waitingMoveFrom("contacts", local.id);
+          result.errors.push(from ? refusedMoveMessage(local.fn, book.name, from, err) : `Create failed for "${local.fn}": ${err?.message || err}`);
         }
       } else {
         if (!local.dirty) continue;

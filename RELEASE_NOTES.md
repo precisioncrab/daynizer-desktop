@@ -69,6 +69,12 @@
   ("Create failed", HTTP 412 or 409), and its copy in the other list was never deleted. Now it is
   stored there under a server name of its own, next to the kept copy, and the copy in the other list
   is deleted as planned. Desktop app and Thunderbird add-on.
+- **A move that the new list's server refuses is said in plain words.** When a task, event or contact
+  moved to another list or address book can't be stored there (too large for that server, a
+  read-only calendar, a full server), the sync now names it, says why when the server's answer tells,
+  and says that its old copy stays in the list it came from until then, instead of a bare "Create
+  failed ... HTTP 413". A refused event used to show nothing at all. Desktop app and Thunderbird
+  add-on.
 - **Fixed: changing an event's calendar left a second copy in the old one.** Picking another calendar
   for an event in the event panel kept its server copy in the old calendar, whose next sync brought
   it back. Now the event moves like a task does. Desktop app and Thunderbird add-on.

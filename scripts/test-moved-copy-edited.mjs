@@ -197,8 +197,13 @@ async function run(label, api) {
     // A delete left by a build that didn't record the content at the move.
     try { rawDb.prepare(`UPDATE tasks SET moved_content = NULL WHERE moved_to = ?`).run(oldMark.id); } catch { /* a build without the column */ }
     if (persist) await persist();
-    for (let i = 0; i < 2; i++) await syncAll();
+    const refused = [];
+    for (let i = 0; i < 2; i++) refused.push(...(await syncAll()));
     check(waiting() === 10, `refused: ten old copies wait (${waiting()})`);
+    // Said in plain words, with where the old copy still is (review of round
+    // 4, minor), not as the raw HTTP error.
+    const plain = (name, where, from) => refused.some((e) => e.startsWith(`"${name}" couldn't be stored in "${where}": it is too large for that server. Its old copy stays in "${from}"`));
+    check(plain("Plan", "B", "A") && plain("Meeting", "B", "A") && plain("Kim", "KB", "KA") && !refused.some((e) => /^Create failed/.test(e)), `refused: the sync says so in plain words (${refused.slice(0, 3).join(" | ")})`);
 
     // 2. Meanwhile, on a phone: three old copies are edited, three are written
     //    again with the same content. And a task deleted here is edited there.

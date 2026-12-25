@@ -44,7 +44,8 @@ import {
   eventGet,
   sameEtag,
   clearMovedTo,
-  movedSnapshot
+  movedSnapshot,
+  waitingMoveFrom
 } from "./db.js";
 import { taskToVTodo, parseVTodo, newUid, ParsedVTodo, eventToVEvent, parseVEvent, ParsedVEvent, EventOverride } from "./ical.js";
 
@@ -967,6 +968,10 @@ async function syncEvents(client: Client, list: TaskList): Promise<string[]> {
           pushed++;
         } catch (err: any) {
           syncLog(`push create FAILED for event "${local.title}": ${err?.message || err}`);
+          // Event errors stay in the log, but a moved event's refusal is said:
+          // the user sees it in its new calendar while phones show the old one.
+          const from = waitingMoveFrom("events", local.id);
+          if (from) notices.push(refusedMoveMessage(local.title, list.name, from, err));
         }
       } else {
         if (!local.dirty) continue;
@@ -1409,7 +1414,8 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
           result.pushed++;
         } catch (err: any) {
           syncLog(`push create FAILED for "${local.title}": ${err?.message || err}`);
-          result.errors.push(`Create failed for "${local.title}": ${err?.message || err}`);
+          const from = waitingMoveFrom("tasks", local.id);
+          result.errors.push(from ? refusedMoveMessage(local.title, list.name, from, err) : `Create failed for "${local.title}": ${err?.message || err}`);
         }
       } else {
         // Only push tasks the user actually changed since the last sync.
@@ -1625,6 +1631,23 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
   return result;
 }
 
+
+/** The sync error for a moved item whose upload to its new list or address
+ *  book was refused, in plain words instead of the raw HTTP error: what
+ *  happened, why when the status says, and that its old copy stays (the delete
+ *  it left waits, see movedCopyStored), so nothing is lost and the user knows
+ *  where it still is (review of round 4, minor). */
+export function refusedMoveMessage(title: string, where: string, from: string, err: any): string {
+  const msg = String(err?.message || err || "");
+  const status = Number(msg.match(/HTTP (\d{3})/)?.[1] || 0);
+  const why =
+    status === 413 ? "it is too large for that server" :
+    status === 403 || status === 405 ? "that server doesn't let Daynizer add items there (it may be read-only)" :
+    status === 507 ? "that server is full" :
+    status === 409 || status === 412 ? "an item with the same name is already there" :
+    `the server refused it (${msg.replace(/^the server refused it: /, "") || "no reason given"})`;
+  return `"${title}" couldn't be stored in "${where}": ${why}. Its old copy stays in "${from}" until then, so nothing is lost; Daynizer tries again at every sync.`;
+}
 
 /** Throws when the server refused an upload. tsdav's create and update calls
  *  return the HTTP response and do not throw on an error status, so a refused

@@ -835,6 +835,19 @@ export function sameEtag(a: string | null | undefined, b: string | null | undefi
   return !!norm(a) && norm(a) === norm(b);
 }
 
+/** The name of the list or address book a moved row came from, while the
+ *  delete it left there waits for this row to be stored (moved_to); null when
+ *  no such delete waits, so a refused upload is not a move's. */
+export function waitingMoveFrom(table: "tasks" | "events" | "contacts", rowId: string): string | null {
+  const parentCol = table === "contacts" ? "address_book_id" : "list_id";
+  const parentTable = table === "contacts" ? "address_books" : "lists";
+  const uidCol = table === "contacts" ? "carddav_uid" : "caldav_uid";
+  const r = getDb()
+    .prepare(`SELECT p.name AS name FROM ${table} t JOIN ${parentTable} p ON p.id = t.${parentCol} WHERE t.moved_to = ? AND t.deleted = 1 AND t.${uidCol} IS NOT NULL ORDER BY t.created_at DESC LIMIT 1`)
+    .get(rowId) as { name: string } | undefined;
+  return r ? r.name : null;
+}
+
 /** A delete left by a move whose old copy was changed on another device since
  *  the move: the sync made the row a live item again (its content was written
  *  first); it is no longer the leftover of that move (independent review
