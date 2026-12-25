@@ -75,6 +75,11 @@
   and says that its old copy stays in the list it came from until then, instead of a bare "Create
   failed ... HTTP 413". A refused event used to show nothing at all. Desktop app and Thunderbird
   add-on.
+- **A moved item's old copy that can't be deleted is said.** When the old copy of a moved task, event
+  or contact was changed on another device into something Daynizer can't read, the server refused
+  its delete without a word (for a task, at every sync, for good). Now the sync says which item and
+  in which list the old copy is; it stays on the server, so nothing is lost. Desktop app and
+  Thunderbird add-on.
 - **Fixed: changing an event's calendar left a second copy in the old one.** Picking another calendar
   for an event in the event panel kept its server copy in the old calendar, whose next sync brought
   it back. Now the event moves like a task does. Desktop app and Thunderbird add-on.

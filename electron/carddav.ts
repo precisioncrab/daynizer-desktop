@@ -35,7 +35,7 @@ import {
 } from "./db.js";
 import { parseVCard, parseGroupCard, contactToVCard, cardWithUid, displayName, ParsedContact } from "./vcard.js";
 // Reuse the CalDAV account plumbing: same server credentials + logging.
-import { decryptPassword, syncLog, davFetchFor, refusedMoveMessage } from "./caldav.js";
+import { decryptPassword, syncLog, davFetchFor, refusedMoveMessage, unreadMoveMessage } from "./caldav.js";
 
 /** Compare two object URLs by path only (servers report absolute or relative). */
 function samePath(a: string, b: string): boolean {
@@ -688,6 +688,9 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
         }
         gone = res?.ok === true || res?.status === 404 || res?.status === 410;
         if (!gone) syncLog(`contact delete kept pending for "${c.fn}": HTTP ${res?.status ?? "?"}`);
+        // A move's delete refused for an old card this sync didn't list (one
+        // the parser can't read): it waits, but is said (review of round 4).
+        if (!gone && isMove && !listed && res?.status === 412) result.errors.push(unreadMoveMessage(c.fn, "address book", book.name));
       } catch (err: any) {
         syncLog(`contact delete FAILED for "${c.fn}": ${err?.message || err}`);
       }

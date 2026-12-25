@@ -1141,6 +1141,9 @@ async function syncEvents(client: Client, list: TaskList): Promise<string[]> {
         gone = res?.ok === true || isNotFound(res?.status);
         if (!gone) {
           syncLog(`event delete kept pending for "${e.title}" (${e.caldav_uid}): HTTP ${res?.status ?? "?"}`);
+          // A move's delete refused for an old copy this sync didn't list (one
+          // the parser can't read): it waits, but is said (review of round 4).
+          if (isMove && !listed && res?.status === 412) notices.push(unreadMoveMessage(e.title, "calendar", list.name));
         }
       } catch (err: any) {
         syncLog(`event delete FAILED for "${e.title}": ${err?.message || err}`);
@@ -1607,8 +1610,14 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
           res = await client.deleteCalendarObject({ calendarObject: { url: target, etag: "" } });
         }
         gone = res?.ok === true || isNotFound(res?.status);
-        if (!gone && isMove && res?.status === 412) {
+        if (!gone && isMove && res?.status === 412 && listed) {
           syncLog(`task delete for "${t.title}" waits: its old copy changed during this sync, checked again next sync`);
+        } else if (!gone && isMove && res?.status === 412) {
+          // The server didn't list the old copy in this sync (the parser can't
+          // read it), so there is nothing to compare: it waits, but is said
+          // instead of waiting in silence for good (review of round 4).
+          syncLog(`task delete for "${t.title}" waits: HTTP 412 for an old copy this sync didn't list`);
+          result.errors.push(unreadMoveMessage(t.title, "list", list.name));
         } else if (!gone) {
           const detail = `HTTP ${res?.status ?? "?"}${res?.statusText ? ` ${res.statusText}` : ""}`;
           result.errors.push(`Delete failed for "${t.title}": ${detail}, will retry next sync`);
@@ -1631,6 +1640,14 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
   return result;
 }
 
+
+/** The sync error for a move's delete refused with 412 for an old copy this
+ *  sync's listing didn't hold (one the parser can't read), so there is nothing
+ *  to compare: the delete waits as before, but no longer in silence (review of
+ *  round 4, minor). */
+export function unreadMoveMessage(title: string, kind: "list" | "calendar" | "address book", from: string): string {
+  return `"${title}" was moved to another ${kind}, but its old copy in "${from}" can't be deleted: the server says it was changed, and Daynizer can't read that copy to check what changed. It stays there, so nothing is lost; check it on another device and delete the copy you don't want.`;
+}
 
 /** The sync error for a moved item whose upload to its new list or address
  *  book was refused, in plain words instead of the raw HTTP error: what

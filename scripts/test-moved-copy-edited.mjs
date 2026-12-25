@@ -307,6 +307,35 @@ async function run(label, api) {
     check(liveIn("tasks", "list_id", A.id, "title", "Plan edited on the phone").length === 1 && (await serverText(srv, old.plan)).includes("edited on the phone") && liveIn("contacts", "address_book_id", KA.id, "fn", "Kim Park").length === 1 && (await serverText(srv, old.kim)).includes("Kim Park"), "R4-1: the kept copies are untouched");
     const quiet = await syncAll();
     check(quiet.length === 0 && waiting() === 0 && (await db.taskGet(plan.id)).dirty === 0 && (await db.contactGet(kim.id)).dirty === 0, `R4-1: one more sync is quiet (${quiet.join("; ") || "no errors"})`);
+
+    // 5. A move's delete refused with HTTP 412 for an old copy this sync didn't
+    //    list (review of round 4, minor): another device wrote an event into
+    //    the old task's file and a task into the old event's file, so neither
+    //    is listed as what it was. Nothing can be compared, so the task's
+    //    delete waits, as before, but every sync now says so instead of
+    //    nothing. (The event's delete marker goes at the prune after its
+    //    first try, as before, and leaves the file: it is said once.)
+    const oddT = await db.taskCreate({ list_id: A.id, title: "Odd task" });
+    const oddE = await db.eventCreate({ list_id: A.id, title: "Odd event", start_date: "2026-12-21T15:00:00.000Z", end_date: "2026-12-21T16:00:00.000Z", all_day: 0 });
+    if (persist) await persist();
+    await syncAll();
+    const oT = await db.taskGet(oddT.id);
+    const oE = await db.eventGet(oddE.id);
+    await db.taskUpdate(oddT.id, { list_id: B.id });
+    await db.eventUpdate(oddE.id, { list_id: B.id });
+    if (persist) await persist();
+    await syncAll();
+    const swap = async (href, text) => {
+      const r = await req(srv, "u", "PUT", new URL(href).pathname, text, { "Content-Type": "text/calendar" });
+      if (r.status !== 201 && r.status !== 204) throw new Error(`swap ${href}: ${r.status} ${r.text}`);
+    };
+    await swap(oT.caldav_href, event(oT.caldav_uid, "Odd task as an event"));
+    await swap(oE.caldav_href, ics("BEGIN:VTODO", `UID:${oE.caldav_uid}`, "DTSTAMP:20261201T120000Z", "SUMMARY:Odd event as a task", "END:VTODO"));
+    const odd = [];
+    for (let i = 0; i < 2; i++) odd.push(...(await syncAll()));
+    const told = (name, kind) => odd.filter((e) => e.startsWith(`"${name}" was moved to another ${kind}, but its old copy in "A" can't be deleted`)).length;
+    check(told("Odd task", "list") === 2 && told("Odd event", "calendar") >= 1, `a move's delete refused for an old copy not listed: said at every sync (task ${told("Odd task", "list")}, event ${told("Odd event", "calendar")}; ${odd.join(" | ") || "nothing said"})`);
+    check((await onServer(srv, oT.caldav_href)) && (await onServer(srv, oE.caldav_href)) && waiting() === 1, `and nothing is deleted: both old files stay, the task's delete waits (${waiting()} waiting)`);
   } finally {
     await srv.stop();
   }
