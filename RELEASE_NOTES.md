@@ -75,6 +75,11 @@
   back, before or after a sync, as long as the delete hasn't reached the server yet; an Undo clicked
   while a sync is sending deletes keeps what it brought back, here and on the server (the same for
   Undo of a deleted task or event). Desktop app and Thunderbird add-on.
+- **Fixed: a contact brought back by Undo right after a move could stay on the server.** When Undo
+  brought back a contact whose card was waiting to leave its old address book (the contact had just
+  been moved to another one), the contact still counted as that move's leftover. Deleting it later
+  then waited for the moved copy, for good if the other address book never stored it. Now it is a
+  contact of its own, and its delete goes out at the next sync. Desktop app and Thunderbird add-on.
 - **Fixed: Repair duplicates could drop an edit not yet sent.** Of two copies of one contact in an
   address book it kept the one edited most often, even when the other held a change still waiting
   for the sync. Now a copy with a waiting change is kept first. Desktop app and Thunderbird add-on.

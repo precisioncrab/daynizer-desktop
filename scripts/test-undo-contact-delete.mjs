@@ -139,6 +139,27 @@ async function run(label, api) {
     await carddav.syncAccountContacts(acc);
     const bobs = rawDb.prepare(`SELECT id FROM contacts WHERE address_book_id = ? AND deleted = 0 AND fn = 'Bob'`).all(book.id);
     check(!!bobBack.id && bobs.length === 1, `Undo after the server delete makes him again (${bobs.length})`);
+
+    // The card Undo makes again can match the delete a move left (re-review of
+    // round 3): Carol moved to a second book whose copy is not stored yet, then
+    // a card with her UID is made in the first book. The row brought back is a
+    // live contact, no longer a move: deleted later, its delete goes out at
+    // once instead of waiting for the moved copy (independent review
+    // 2026-12-24, round 4 item 2).
+    await req(srv, "u", "PUT", "u/book/c.vcf", vcard("c@test", "Carol"), { "Content-Type": "text/vcard" });
+    await seedBook(srv, "u", "book2", {});
+    const book2 = await db.addressBookCreate("Book 2");
+    await carddav.linkAddressBook(book2.id, acc.id, `${srv.url}u/book2/`);
+    await carddav.syncAccountContacts(acc, book.id);
+    const carol = rawDb.prepare(`SELECT id FROM contacts WHERE carddav_uid = 'c@test'`).get();
+    const [carolCard] = await carddav.contactsVCards([carol.id]);
+    await db.contactUpdate(carol.id, { address_book_id: book2.id });
+    const revived = await carddav.contactCreateFromVCard(book.id, carolCard.vcf);
+    const row = rawDb.prepare(`SELECT moved_to, deleted FROM contacts WHERE id = ?`).get(revived.id);
+    check(revived.id !== carol.id && row.deleted === 0 && row.moved_to == null, `Undo over a move's waiting delete: a live contact, no longer a move (moved_to ${row.moved_to ?? "cleared"})`);
+    await db.contactDelete(revived.id);
+    await carddav.syncAccountContacts(acc, book.id);
+    check(!(await onServer(srv, "u/book/c.vcf")), "deleted again: its delete goes out without waiting for the moved copy");
   } finally {
     await srv.stop();
   }

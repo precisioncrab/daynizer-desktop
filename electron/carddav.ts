@@ -334,7 +334,13 @@ export function contactCreateFromVCard(bookId: string, vcf: string): Contact {
         )
         .get(bookId, p.uid) as { id: string } | undefined)
     : undefined;
-  if (gone) return contactUpdate(gone.id, { ...parsedToFields(p), raw_vcard: vcf, deleted: 0 } as Partial<Contact>);
+  if (gone) {
+    // That delete may be one a move left (moved_to): the row brought back is
+    // a contact of its own now, so a later delete of it doesn't wait for the
+    // moved copy (independent review 2026-12-24, round 4).
+    getDb().prepare(`UPDATE contacts SET moved_to = NULL WHERE id = ?`).run(gone.id);
+    return contactUpdate(gone.id, { ...parsedToFields(p), raw_vcard: vcf, deleted: 0 } as Partial<Contact>);
+  }
   return contactCreate({ address_book_id: bookId, ...parsedToFields(p), raw_vcard: vcf });
 }
 
