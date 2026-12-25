@@ -27,7 +27,9 @@ import {
   stillDeleted,
   broughtBackDuringDelete,
   movedContactStored,
-  contactGet
+  contactGet,
+  sameEtag,
+  clearMovedTo
 } from "./db.js";
 import { parseVCard, parseGroupCard, contactToVCard, displayName, ParsedContact } from "./vcard.js";
 // Reuse the CalDAV account plumbing: same server credentials + logging.
@@ -628,16 +630,30 @@ async function syncAddressBook(client: Client, book: AddressBook): Promise<Conta
         contactDelete(c.id, true);
         continue;
       }
+      // A move's delete whose old card was changed on another device since
+      // the move: both are kept, as for tasks and events (independent review
+      // 2026-12-24, round 4).
+      const movedRow = c.moved_to ? contactGet(c.moved_to) : undefined;
+      const isMove = !!movedRow && !movedRow.deleted && movedRow.address_book_id !== c.address_book_id;
+      const listed = remoteByUid.get(c.carddav_uid!);
+      if (isMove && listed && !sameEtag(listed.etag, c.carddav_etag) && !sameContactContent(movedRow!, listed.parsed)) {
+        contactUpdate(c.id, { ...parsedToFields(listed.parsed), raw_vcard: listed.data, deleted: 0, carddav_href: listed.url, carddav_etag: listed.etag } as Partial<Contact>);
+        clearMovedTo("contacts", c.id);
+        syncLog(`contact "${listed.parsed.fn}" (${c.carddav_uid}) was changed on another device after its move: its old card is kept in "${book.name}"`);
+        result.errors.push(`"${listed.parsed.fn}" was changed on another device after it was moved to another address book, so both copies are kept: this one in "${book.name}" and the moved one in its new address book.`);
+        continue;
+      }
       // Same guard as tasks/events: only hard-delete locally once the server
       // copy is gone (2xx or 404/410). Before, a failed delete dropped the
       // tombstone anyway and the next pull brought the contact back.
       let gone = false;
       try {
-        let res: any = await client.deleteVCard({ vCard: { url: target, etag: c.carddav_etag || "" } });
+        let res: any = await client.deleteVCard({ vCard: { url: target, etag: (isMove && listed ? listed.etag : c.carddav_etag) || "" } });
         // 412: the server copy changed since our last pull (e.g. edited on a phone).
         // The pull skips deleted rows, so this stale etag would fail every sync
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
-        if (res?.status === 412) {
+        // Not for a move's delete, which the next sync checks again (round 4).
+        if (res?.status === 412 && !isMove) {
           syncLog(`contact delete got 412 for "${c.fn}", retrying without etag`);
           res = await client.deleteVCard({ vCard: { url: target, etag: "" } });
         }

@@ -41,7 +41,9 @@ import {
   stillDeleted,
   broughtBackDuringDelete,
   movedCopyStored,
-  eventGet
+  eventGet,
+  sameEtag,
+  clearMovedTo
 } from "./db.js";
 import { taskToVTodo, parseVTodo, newUid, ParsedVTodo, eventToVEvent, parseVEvent, ParsedVEvent, EventOverride } from "./ical.js";
 
@@ -760,8 +762,9 @@ export async function syncAccount(account: CaldavAccount, opts: { onlyListId?: s
     // Two-way sync for this calendar's VEVENTs. Runs after task sync.
     // Recurring events stay read-only (server always wins); non-recurring
     // events get the same etag/dirty/conflict handling as tasks. Failures are
-    // logged but never surfaced as sync errors (see syncEvents).
-    await syncEvents(client, list);
+    // logged but never surfaced as sync errors (see syncEvents); only an old
+    // copy kept after a move is (round 4).
+    r.errors.push(...(await syncEvents(client, list)));
   }
   return results;
 }
@@ -770,8 +773,11 @@ export async function syncAccount(account: CaldavAccount, opts: { onlyListId?: s
  *  (have an RRULE) are still read-only, the server's version always wins, no
  *  local edits are possible for them yet (see docs/roadmap.md "Recurring
  *  event editing"). Non-recurring events get full create/edit/delete with the
- *  same etag/dirty/conflict-copy handling `syncList` uses for tasks. */
-async function syncEvents(client: Client, list: TaskList) {
+ *  same etag/dirty/conflict-copy handling `syncList` uses for tasks. Returns
+ *  what the user should be told (an old copy kept after a move, round 4);
+ *  failures stay in the sync log. */
+async function syncEvents(client: Client, list: TaskList): Promise<string[]> {
+  const notices: string[] = [];
   const calendarUrl = list.caldav_calendar_url!;
   try {
     const objects = await Promise.race([
@@ -1056,18 +1062,48 @@ async function syncEvents(client: Client, list: TaskList) {
         eventDelete(e.id, true);
         continue;
       }
+      // A move's delete whose old copy was changed on another device since
+      // the move: both are kept, as for tasks (independent review 2026-12-24,
+      // round 4).
+      const movedRow = e.moved_to ? eventGet(e.moved_to) : undefined;
+      const isMove = !!movedRow && !movedRow.deleted && movedRow.list_id !== e.list_id;
+      const listed = remoteByUid.get(e.caldav_uid!);
+      if (isMove && listed && !sameEtag(listed.etag, e.caldav_etag) && !sameEventContent(movedRow!, listed.parsed)) {
+        const parsed = listed.parsed;
+        eventUpdate(e.id, {
+          title: parsed.title,
+          notes: parsed.notes,
+          location: parsed.location,
+          start_date: parsed.start_date,
+          end_date: parsed.end_date,
+          all_day: parsed.all_day,
+          recurrence: parsed.recurrence,
+          exdates: JSON.stringify(parsed.exdates),
+          overrides: JSON.stringify(parsed.overrides),
+          tags: parsed.tags,
+          deleted: 0,
+          caldav_href: listed.url,
+          caldav_etag: listed.etag
+        });
+        clearMovedTo("events", e.id);
+        mergeRemindersFromRemote("event", e.id, parsed.reminderOffsets);
+        syncLog(`event "${parsed.title}" (${e.caldav_uid}) was changed on another device after its move: its old copy is kept in "${list.name}"`);
+        notices.push(`"${parsed.title}" was changed on another device after it was moved to another calendar, so both copies are kept: this one in "${list.name}" and the moved one in its new calendar.`);
+        continue;
+      }
       // Same guard as tasks: only hard-delete locally once the server copy is
       // gone (2xx or 404/410). A failed delete keeps the tombstone so the pull
       // can't resurrect the event and it retries next sync.
       let gone = false;
       try {
         let res: any = await client.deleteCalendarObject({
-          calendarObject: { url: eTarget, etag: e.caldav_etag || "" }
+          calendarObject: { url: eTarget, etag: (isMove && listed ? listed.etag : e.caldav_etag) || "" }
         });
         // 412: the server copy changed since our last pull (e.g. edited on a phone).
         // The pull skips deleted rows, so this stale etag would fail every sync
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
-        if (res?.status === 412) {
+        // Not for a move's delete, which the next sync checks again (round 4).
+        if (res?.status === 412 && !isMove) {
           syncLog(`delete got 412 for "${e.title}" (${e.caldav_uid}), retrying without etag`);
           res = await client.deleteCalendarObject({ calendarObject: { url: eTarget, etag: "" } });
         }
@@ -1095,6 +1131,7 @@ async function syncEvents(client: Client, list: TaskList) {
       syncLog(`events sync FAILED for list "${list.name}": ${msg}`);
     }
   }
+  return notices;
 }
 
 async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
@@ -1471,6 +1508,42 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
         taskDelete(t.id, true);
         continue;
       }
+      // A delete left by a move, for a moved copy that is now stored in another
+      // list: the old copy may have been edited on another device meanwhile
+      // (the wait can last days when the new list's server refuses the item).
+      // When the server's copy changed since the move and holds something the
+      // moved copy doesn't, both are kept: the old one is a live task in this
+      // list again, and the sync says so (independent review 2026-12-24,
+      // round 4). Its content is not merged into the moved copy, which may be
+      // in another account and hold edits of its own.
+      const movedRow = t.moved_to ? taskGet(t.moved_to) : undefined;
+      const isMove = !!movedRow && !movedRow.deleted && movedRow.list_id !== t.list_id;
+      const listed = remoteByUid.get(t.caldav_uid!);
+      if (isMove && listed && !sameEtag(listed.etag, t.caldav_etag)) {
+        const parsed = parseVTodo(listed.data)!;
+        if (!sameContent(movedRow!, parsed)) {
+          taskUpdate(t.id, {
+            title: parsed.title,
+            notes: parsed.notes,
+            due_date: parsed.due_date,
+            start_date: parsed.start_date,
+            priority: parsed.priority,
+            completed: parsed.completed,
+            completed_at: parsed.completed_at,
+            recurrence: parsed.recurrence,
+            tags: parsed.tags,
+            parent_id: localParentId(parsed.parent_uid, list.id),
+            deleted: 0,
+            caldav_href: listed.url,
+            caldav_etag: listed.etag
+          });
+          clearMovedTo("tasks", t.id);
+          mergeRemindersFromRemote("task", t.id, parsed.reminderOffsets);
+          syncLog(`task "${parsed.title}" (${t.caldav_uid}) was changed on another device after its move: its old copy is kept in "${list.name}"`);
+          result.errors.push(`"${parsed.title}" was changed on another device after it was moved to another list, so both copies are kept: this one in "${list.name}" and the moved one in its new list.`);
+          continue;
+        }
+      }
       // Only hard-delete locally once the server copy is actually gone.
       // deleteCalendarObject returns a Response (it does NOT throw on an HTTP
       // error status), so a failed delete used to be ignored while the local
@@ -1481,18 +1554,24 @@ async function syncList(client: Client, list: TaskList): Promise<SyncResult> {
       // can't resurrect it (it skips deleted rows) and it retries next sync.
       let gone = false;
       try {
+        // A move's delete names the version the server listed (checked above);
+        // any other names the one recorded here.
         let res: any = await client.deleteCalendarObject({
-          calendarObject: { url: target, etag: t.caldav_etag || "" }
+          calendarObject: { url: target, etag: (isMove && listed ? listed.etag : t.caldav_etag) || "" }
         });
         // 412: the server copy changed since our last pull (e.g. edited on a phone).
         // The pull skips deleted rows, so this stale etag would fail every sync
         // forever. The user deleted it here, so the delete wins: retry without If-Match.
-        if (res?.status === 412) {
+        // Not for a move's delete: there it was changed during this sync, and
+        // the next sync checks it again (round 4).
+        if (res?.status === 412 && !isMove) {
           syncLog(`delete got 412 for "${t.title}" (${t.caldav_uid}), retrying without etag`);
           res = await client.deleteCalendarObject({ calendarObject: { url: target, etag: "" } });
         }
         gone = res?.ok === true || isNotFound(res?.status);
-        if (!gone) {
+        if (!gone && isMove && res?.status === 412) {
+          syncLog(`task delete for "${t.title}" waits: its old copy changed during this sync, checked again next sync`);
+        } else if (!gone) {
           const detail = `HTTP ${res?.status ?? "?"}${res?.statusText ? ` ${res.statusText}` : ""}`;
           result.errors.push(`Delete failed for "${t.title}": ${detail}, will retry next sync`);
           syncLog(`task delete kept pending for "${t.title}" (${t.caldav_uid}): ${detail}`);

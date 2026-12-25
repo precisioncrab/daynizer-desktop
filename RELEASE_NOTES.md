@@ -52,6 +52,14 @@
   and the merged list, with its calendar, is kept until then. The same holds for a task moved to
   another list, and for a contact moved to another address book; an item moved away and back before
   a sync simply keeps its server copy. Desktop app and Thunderbird add-on.
+- **Fixed: an edit made on a phone to an item waiting to move could be lost.** While an item's new
+  copy waits to be stored (its new list's server refused it, which can last days), the old copy stays
+  in the old list, and phones and other devices still show and edit it. Once the new copy was
+  stored, the old one was deleted with every change made to it meanwhile. Now, when the old copy was
+  changed elsewhere after the move, both copies are kept, one in each list or address book, and the
+  sync says so. A copy that was only written again with the same content is deleted as before, and an
+  item you delete here is still deleted even if it was edited elsewhere. Desktop app and Thunderbird
+  add-on.
 - **Fixed: changing an event's calendar left a second copy in the old one.** Picking another calendar
   for an event in the event panel kept its server copy in the old calendar, whose next sync brought
   it back. Now the event moves like a task does. Desktop app and Thunderbird add-on.

@@ -776,6 +776,22 @@ export function stillDeleted(table: "tasks" | "events" | "contacts", id: string)
   return !!r && r.deleted === 1;
 }
 
+/** Two etags name the same version: equal once a weak marker (W/) and quotes
+ *  are set aside, since a server may write one etag in two forms (in a PUT's
+ *  answer and in its listing). An empty one is never the same as another. */
+export function sameEtag(a: string | null | undefined, b: string | null | undefined): boolean {
+  const norm = (e: string | null | undefined) => (e ?? "").trim().replace(/^W\//i, "").replace(/"/g, "");
+  return !!norm(a) && norm(a) === norm(b);
+}
+
+/** A delete left by a move whose old copy was changed on another device since
+ *  the move: the sync made the row a live item again (its content was written
+ *  first); it is no longer the leftover of that move (independent review
+ *  2026-12-24, round 4). */
+export function clearMovedTo(table: "tasks" | "events" | "contacts", id: string): void {
+  getDb().prepare(`UPDATE ${table} SET moved_to = NULL WHERE id = ?`).run(id);
+}
+
 /** After a DELETE went through: a row Undo brought back while it was on its
  *  way keeps its UID but loses its server address and etag and stays waiting,
  *  so the next sync sends it again ("re-created missing"). True when that
