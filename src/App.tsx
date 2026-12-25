@@ -17,6 +17,7 @@ import CopyToModal, { type CopyRequest } from "./components/CopyToModal";
 import RestoreBackupModal from "./components/RestoreBackupModal";
 import { loadHiddenLists, storeHiddenLists } from "./listsHidden";
 import { isKeptBoth } from "./syncNotices";
+import { mergeSourceKept } from "./mergeSource";
 import ContactsSidebar, { CleanupItem } from "./components/ContactsSidebar";
 import ContactDetailPanel from "./components/ContactDetailPanel";
 import { ContactFilter, LabelColors, contactCategories, contactGroupLabels, contactLabels, dropFromFilter, filterBooks, filterFirstBook, filterHas, toggleInFilter } from "./contactUtils";
@@ -1593,8 +1594,14 @@ export default function App() {
         try { note(await window.api.accounts.sync(source.caldav_account_id)); } catch { /* checked below */ }
       }
       if ((await window.api.lists.rowCount(sourceId)) === 0) {
-        await deleteList(sourceId);
-        msg = `Merged "${source.name}" into "${target.name}".`;
+        // Nothing left here; the server is asked too, since deleting the
+        // calendar deletes what Daynizer doesn't show (R5-2).
+        const keptMsg = await mergeSourceKept(source, target.name, (a, u) => window.api.accounts.serverCalendarItemCount(a, u));
+        if (keptMsg) msg = keptMsg;
+        else {
+          await deleteList(sourceId);
+          msg = `Merged "${source.name}" into "${target.name}".`;
+        }
       } else {
         // Not "then delete it": deleting the list deletes what is in it, and an
         // item kept there by the sync (above) is the only copy of its edits.

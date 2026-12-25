@@ -364,7 +364,7 @@ export default function Sidebar({
                       onClick: () => {
                         const src = listMenu.list;
                         const msg = src.caldav_account_id
-                          ? `Move every task and event from "${src.name}" into "${l.name}", then delete "${src.name}" here and its whole calendar on the server? Anything in that calendar that Daynizer doesn't show (items it can't read) is deleted with it.`
+                          ? `Move every task and event from "${src.name}" into "${l.name}", then delete "${src.name}" here and its calendar on the server? If that calendar still holds anything Daynizer doesn't show (items it can't read, notes from another app), "${src.name}" and its calendar are kept, and Daynizer says so.`
                           : `Move every task and event from "${src.name}" into "${l.name}", then delete "${src.name}"?`;
                         if (confirm(msg)) onMergeList(src.id, l.id);
                       }

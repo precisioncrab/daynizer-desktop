@@ -646,6 +646,51 @@ export async function deleteServerCalendar(account: CaldavAccount, calendarUrl: 
   if (!ok) throw new Error(`Server rejected calendar delete${status ? ` (HTTP ${status})` : ""}`);
 }
 
+/** How many items a calendar on the server still holds, of any kind: tasks,
+ *  events, and what Daynizer never lists or can't read (VJOURNAL notes, events
+ *  with no master, anything else). One PROPFIND, Depth 1. Merge into asks
+ *  before it deletes the emptied source calendar, which would delete those
+ *  too (review of round 5, R5-2). Throws when the server doesn't answer with a
+ *  listing, so the caller keeps the calendar. */
+export async function serverCalendarItemCount(account: CaldavAccount, calendarUrl: string): Promise<number> {
+  const client = await clientFor(account);
+  const res = await client.propfind({ url: calendarUrl, props: { "d:getetag": {}, "d:resourcetype": {} }, depth: "1" });
+  return countCollectionItems(res, calendarUrl, "calendar");
+}
+
+/** The members of a collection in a Depth 1 PROPFIND answer: every answered
+ *  entry except the collection itself and sub-collections. Shared with
+ *  carddav.ts. */
+export function countCollectionItems(res: any[], collectionUrl: string, what: string): number {
+  // Only a parsed multistatus answer is a listing (its entries carry
+  // propStats); any other answer (an error, a page that isn't XML) says
+  // nothing about what the collection holds.
+  if (!Array.isArray(res) || !res.some((r) => Array.isArray(r?.propStats))) {
+    const status = Array.isArray(res) ? res[0]?.status : undefined;
+    throw new Error(`the server sent no listing of the ${what}${status ? ` (HTTP ${status})` : ""}`);
+  }
+  const pathOf = (u: string) => {
+    let p = u;
+    try { p = new URL(u, collectionUrl).pathname; } catch { /* keep as is */ }
+    try { p = decodeURIComponent(p); } catch { /* keep as is */ }
+    return p.replace(/\/+$/, "");
+  };
+  const own = pathOf(collectionUrl);
+  let n = 0;
+  for (const r of res) {
+    if (r?.status && r.status >= 400) {
+      // The collection itself not found or refused: no listing to trust.
+      if (!r.href || pathOf(String(r.href)) === own) throw new Error(`the server refused to list the ${what} (HTTP ${r.status})`);
+      continue;
+    }
+    if (!r?.href || pathOf(String(r.href)) === own) continue;
+    const type = r.props?.resourcetype;
+    if (type && typeof type === "object" && "collection" in type) continue;
+    n++;
+  }
+  return n;
+}
+
 /** Create a new calendar on the server, make a local list, and link them together. */
 /** `existingListId` (right-click a local list, Sync to server…): link that list
  *  instead of making a new one. */

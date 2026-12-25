@@ -57,7 +57,7 @@ import {
   addressBookHasData,
   localSuffixName
 } from "./db.js";
-import { testConnection, discoverCalendars, linkListToCalendar, unlinkList, syncAccount, createServerCalendar, deleteServerCalendar, encryptPassword, connectCalendar, syncLog, pushCalendarName, pushCalendarColor } from "./caldav.js";
+import { testConnection, discoverCalendars, linkListToCalendar, unlinkList, syncAccount, createServerCalendar, deleteServerCalendar, serverCalendarItemCount, encryptPassword, connectCalendar, syncLog, pushCalendarName, pushCalendarColor } from "./caldav.js";
 import { taskToVTodo, eventToVEvent, bundleIcs } from "./ical.js";
 import { discoverAddressBooks, linkAddressBook, unlinkAddressBook, syncAccountContacts, connectAddressBook, importVCards, createServerAddressBook, deleteServerAddressBook, pushAddressBookName, contactsVCards, contactSaveVCard, contactCreateFromVCard } from "./carddav.js";
 import { serverManager, type ServerStatus } from "./serverManager.js";
@@ -1213,6 +1213,11 @@ function registerIpc() {
     const account = accountsAll().find((a) => a.id === accountId);
     if (!account) throw new Error("Account not found");
     return deleteServerCalendar(account, calendarUrl);
+  });
+  ipcMain.handle("accounts:serverCalendarItemCount", async (_e, accountId: string, calendarUrl: string) => {
+    const account = accountsAll().find((a) => a.id === accountId);
+    if (!account) throw new Error("Account not found");
+    return serverCalendarItemCount(account, calendarUrl);
   });
   ipcMain.handle("addressbooks:createServer", async (_e, accountId: string, name: string) => {
     const account = accountsAll().find((a) => a.id === accountId);

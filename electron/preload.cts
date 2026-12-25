@@ -100,6 +100,7 @@ const api = {
     createServerCalendar: (accountId: string, name: string, existingListId?: string) =>
       ipcRenderer.invoke("accounts:createServerCalendar", accountId, name, existingListId),
     deleteServerCalendar: (accountId: string, calendarUrl: string) => ipcRenderer.invoke("accounts:deleteServerCalendar", accountId, calendarUrl),
+    serverCalendarItemCount: (accountId: string, calendarUrl: string) => ipcRenderer.invoke("accounts:serverCalendarItemCount", accountId, calendarUrl),
     bootstrapDefaults: (accountId: string) => ipcRenderer.invoke("accounts:bootstrapDefaults", accountId)
   },
   // Built-in sync server (Phase B2). status()/info() read current state; info()

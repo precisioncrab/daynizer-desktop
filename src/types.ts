@@ -389,6 +389,9 @@ declare global {
         sync: (accountId: string, only?: { listId?: string; bookId?: string }) => Promise<{ listId: string; pulled: number; pushed: number; errors: string[]; wentLocal?: string }[]>;
         createServerCalendar: (accountId: string, name: string, existingListId?: string) => Promise<TaskList>;
         deleteServerCalendar: (accountId: string, calendarUrl: string) => Promise<void>;
+        /** How many items the calendar holds on the server, of any kind
+         *  (Merge into asks before it deletes the source, R5-2). */
+        serverCalendarItemCount: (accountId: string, calendarUrl: string) => Promise<number>;
         /** Auto-create default collections (Calendar / Contacts) on a server
          *  that has none yet. No-op where collections already exist. Absent in
          *  the add-on shim -- optional-chain. */

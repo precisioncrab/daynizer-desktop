@@ -1641,10 +1641,15 @@ export function eventUpsertFromRemote(
  *  (hard delete). Skips rows with unpushed local edits (`dirty`) so a
  *  same-round-trip remote deletion can't silently destroy in-flight edits --
  *  those get left as a local-only orphan instead, which the push phase will
- *  simply recreate as a new event on the next sync. */
+ *  simply recreate as a new event on the next sync. Deleted rows are left to
+ *  the delete loop, as tasksPruneMissing does: a delete a move left waits
+ *  there, and an old copy the parser can't read is not listed, so the prune
+ *  dropped that delete before it was tried and answered, and Merge into then
+ *  took the list for empty (review of round 5, R5-2). The loop ends a delete
+ *  on its own when the server says the item is gone (404). */
 export function eventsPruneMissing(listId: string, remoteUids: Set<string>) {
   const db = getDb();
-  const local = db.prepare(`SELECT id, caldav_uid, dirty FROM events WHERE list_id = ?`).all(listId) as { id: string; caldav_uid: string | null; dirty: 0 | 1 }[];
+  const local = db.prepare(`SELECT id, caldav_uid, dirty FROM events WHERE list_id = ? AND deleted = 0`).all(listId) as { id: string; caldav_uid: string | null; dirty: 0 | 1 }[];
   for (const row of local) {
     if (row.caldav_uid && !remoteUids.has(row.caldav_uid) && !row.dirty) {
       db.prepare(`DELETE FROM events WHERE id = ?`).run(row.id);
@@ -2153,11 +2158,12 @@ export function contactsByBookWithUid(bookId: string): Map<string, Contact> {
 }
 
 /** Removes local contacts for this book whose uid is no longer present remotely
- *  (hard delete). Skips rows with unpushed local edits (`dirty`). */
+ *  (hard delete). Skips rows with unpushed local edits (`dirty`), and deleted
+ *  rows, which the delete loop ends itself (as eventsPruneMissing, R5-2). */
 export function contactsPruneMissing(bookId: string, remoteUids: Set<string>) {
   const db = getDb();
   const local = db
-    .prepare(`SELECT id, carddav_uid, dirty FROM contacts WHERE address_book_id = ?`)
+    .prepare(`SELECT id, carddav_uid, dirty FROM contacts WHERE address_book_id = ? AND deleted = 0`)
     .all(bookId) as { id: string; carddav_uid: string | null; dirty: 0 | 1 }[];
   for (const row of local) {
     if (row.carddav_uid && !remoteUids.has(row.carddav_uid) && !row.dirty) {

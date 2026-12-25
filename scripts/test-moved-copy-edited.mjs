@@ -317,8 +317,8 @@ async function run(label, api) {
     //    the old task's file and a task into the old event's file, so neither
     //    is listed as what it was. Nothing can be compared, so the task's
     //    delete waits, as before, but every sync now says so instead of
-    //    nothing. (The event's delete marker goes at the prune after its
-    //    first try, as before, and leaves the file: it is said once.)
+    //    nothing. The event's waits too: the prune no longer drops a delete
+    //    the server doesn't list (review of round 5, R5-2).
     const oddT = await db.taskCreate({ list_id: A.id, title: "Odd task" });
     const oddE = await db.eventCreate({ list_id: A.id, title: "Odd event", start_date: "2026-12-21T15:00:00.000Z", end_date: "2026-12-21T16:00:00.000Z", all_day: 0 });
     if (persist) await persist();
@@ -338,8 +338,8 @@ async function run(label, api) {
     const odd = [];
     for (let i = 0; i < 2; i++) odd.push(...(await syncAll()));
     const told = (name, kind) => odd.filter((e) => e.startsWith(`"${name}" was moved to another ${kind}, but its old copy in "A" can't be deleted`)).length;
-    check(told("Odd task", "list") === 2 && told("Odd event", "calendar") >= 1, `a move's delete refused for an old copy not listed: said at every sync (task ${told("Odd task", "list")}, event ${told("Odd event", "calendar")}; ${odd.join(" | ") || "nothing said"})`);
-    check((await onServer(srv, oT.caldav_href)) && (await onServer(srv, oE.caldav_href)) && waiting() === 1, `and nothing is deleted: both old files stay, the task's delete waits (${waiting()} waiting)`);
+    check(told("Odd task", "list") === 2 && told("Odd event", "calendar") === 2, `a move's delete refused for an old copy not listed: said at every sync (task ${told("Odd task", "list")}, event ${told("Odd event", "calendar")}; ${odd.join(" | ") || "nothing said"})`);
+    check((await onServer(srv, oT.caldav_href)) && (await onServer(srv, oE.caldav_href)) && waiting() === 2, `and nothing is deleted: both old files stay, both deletes wait (${waiting()} waiting)`);
   } finally {
     await srv.stop();
   }
